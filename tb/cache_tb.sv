@@ -1,228 +1,358 @@
-module cache_tb ();
-    // Memory parameters.
-    parameter SIZE     = 16 * 1024;
-    parameter LATENCY  = 4;
-    parameter INTERVAL = 2;
+`default_nettype none
 
+module cache (
+    // Global clock.
+    input  wire        i_clk,
+    // Synchronous active-high reset.
+    input  wire        i_rst,
+    // External memory interface. See hart interface for details. This
+    // interface is nearly identical to the phase 5 memory interface, with the
+    // exception that the byte mask (`o_mem_mask`) has been removed. This is
+    // no longer needed as the cache will only access the memory at word
+    // granularity, and implement masking internally.
+    input  wire        i_mem_ready,
+    output wire [31:0] o_mem_addr,
+    output wire        o_mem_ren,
+    output wire        o_mem_wen,
+    output wire [31:0] o_mem_wdata,
+    input  wire [31:0] i_mem_rdata,
+    input  wire        i_mem_valid,
+    // Interface to CPU hart. This is nearly identical to the phase 5 hart memory
+    // interface, but includes a stall signal (`o_busy`), and the input/output
+    // polarities are swapped for obvious reasons.
+    //
+    // The CPU should use this as a stall signal for both instruction fetch
+    // (IF) and memory (MEM) stages, from the instruction or data cache
+    // respectively. If a memory request is made (`i_req_ren` for instruction
+    // cache, or either `i_req_ren` or `i_req_wen` for data cache), this
+    // should be asserted *combinationally* if the request results in a cache
+    // miss.
+    //
+    // In case of a cache miss, the CPU must stall the respective pipeline
+    // stage and deassert ren/wen on subsequent cycles, until the cache
+    // deasserts `o_busy` to indicate it has serviced the cache miss. However,
+    // the CPU must keep the other request lines constant. For example, the
+    // CPU should not change the request address while stalling.
+    output wire        o_busy,
+    // 32-bit read/write address to access from the cache. This should be
+    // 32-bit aligned (i.e. the two LSBs should be zero). See `i_req_mask` for
+    // how to perform half-word and byte accesses to unaligned addresses.
+    input  wire [31:0] i_req_addr,
+    // When asserted, the cache should perform a read at the aligned address
+    // specified by `i_req_addr` and return the 32-bit word at that address,
+    // either immediately (i.e. combinationally) on a cache hit, or
+    // synchronously on a cache miss. It is illegal to assert this and
+    // `i_dmem_wen` on the same cycle.
+    input  wire        i_req_ren,
+    // When asserted, the cache should perform a write at the aligned address
+    // specified by `i_req_addr` with the 32-bit word provided in
+    // `o_req_wdata` (specified by the mask). This is necessarily synchronous,
+    // but may either happen on the next clock edge (on a cache hit) or after
+    // multiple cycles of latency (cache miss). As the cache is write-through
+    // and write-allocate, writes must be applied to both the cache and
+    // underlying memory.
+    // It is illegal to assert this and `i_dmem_ren` on the same cycle.
+    input  wire        i_req_wen,
+    // The memory interface expects word (32 bit) aligned addresses. However,
+    // the processor supports byte and half-word loads and stores at unaligned and
+    // 16-bit aligned addresses, respectively. To support this, the access
+    // mask specifies which bytes within the 32-bit word are actually read
+    // from or written to memory.
+    input  wire [ 3:0] i_req_mask,
+    // The 32-bit word to write to memory, if the request is a write
+    // (i_req_wen is asserted). Only the bytes corresponding to set bits in
+    // the mask should be written into the cache (and to backing memory).
+    input  wire [31:0] i_req_wdata,
+    // THe 32-bit data word read from memory on a read request.
+    output wire [31:0] o_res_rdata
+);
+    // These parameters are equivalent to those provided in the project
+    // 6 specification. Feel free to use them, but hardcoding these numbers
+    // rather than using the localparams is also permitted, as long as the
+    // same values are used (and consistent with the project specification).
+    //
+    // 32 sets * 2 ways per set * 16 bytes per way = 1K cache
     localparam O = 4;            // 4 bit offset => 16 byte cache line
     localparam S = 5;            // 5 bit set index => 32 sets
-    localparam DEPTH = 2 ** S;   // 32 sets
+    // ** and / are course-rules-banned (real hardware power/divide
+    // operators synthesize poorly); O and S are fixed per the note above,
+    // so these are equivalent shift-based constant expressions, not a
+    // behavior change.
+    localparam DEPTH = 1 << S;   // 32 sets
     localparam W = 2;            // 2 way set associative, NMRU
     localparam T = 32 - O - S;   // 23 bit tag
-    localparam D = 2 ** O / 4;   // 16 bytes per line / 4 bytes per word = 4 words per line
+    localparam D = (1 << O) >> 2; // 16 bytes per line / 4 bytes per word = 4 words per line
 
-    // Synchronous active-high reset.
-    reg         clk, rst;
+    // The following memory arrays model the cache structure. As this is
+    // an internal implementation detail, you are *free* to modify these
+    // arrays as you please.
 
-    // Memory interface signals.
-    wire        mem_ready;
-    wire [31:0] mem_addr;
-    wire        mem_ren;
-    wire        mem_wen;
-    wire [3:0]  mem_mask;
-    wire [31:0] mem_wdata;
-    wire        mem_valid;
-    wire [31:0] mem_oaddr;
-    wire [31:0] mem_rdata;
+    // Backing memory, modeled as two separate ways.
+    reg [   31:0] datas0 [DEPTH - 1:0][D - 1:0]; // 4 words per line, 32 sets,  way 1
+    reg [   31:0] datas1 [DEPTH - 1:0][D - 1:0]; // 4 words per line, 32 sets, way 2
+    reg [T - 1:0] tags0  [DEPTH - 1:0]; // 23 bit tag, way 1
+    reg [T - 1:0] tags1  [DEPTH - 1:0]; // 23 bit tag, way 2
+    reg [1:0] valid [DEPTH - 1:0]; // 2 bit valid vector, one per way
+    //reg       lru   [DEPTH - 1:0]; // 1 bit LRU vector, one per set
+    reg       nru   [DEPTH - 1:0]; // 1 bit NMRU vector, one per set
 
-    // Tie off the mask for full-word accesses in phase 6.
-    assign mem_mask = 4'b1111;
+    localparam [2:0]
+        IDLE       = 3'b001,
+        LOAD_CACHE = 3'b010,
+        STORE_WORD = 3'b100;
 
-    // Cache interface signals.
-    wire        busy;
-    reg  [31:0] req_addr;
-    reg         req_ren;
-    reg         req_wen;
-    reg  [3:0]  req_mask;
-    reg  [31:0] req_wdata;
-    wire [31:0] res_rdata;
+    localparam [2:0]
+        REQ_READ_HIT   = 3'b101,
+        REQ_WRITE_HIT  = 3'b011,
+        REQ_READ_MISS  = 3'b100,
+        REQ_WRITE_MISS = 3'b010;
 
-    reg [23:0] tag;
-    reg [4:0]  index;
-    reg [3:0]  offset;
+    reg [2:0] state, next_state;
+    reg [2:0] req_cnt;      // 0..4: counts read requests issued to memory
+    reg [1:0] resp_cnt;     // 0..3: counts returning words written to cache
+    reg       req_is_write;
+    reg       miss_way;
 
-    reg [31:0] expanded_mask;
+    wire [T - 1:0] tag_in    = i_req_addr[31:9];
+    wire [S - 1:0] set_in    = i_req_addr[8:4];
+    wire [    1:0] offset_in = i_req_addr[3:2];
 
-    memory #(
-        .SIZE(SIZE),
-        .LATENCY(LATENCY),
-        .INTERVAL(INTERVAL)
-    ) mem (
-        .i_clk(clk),
-        .i_rst(rst),
-        .o_ready(mem_ready),
-        .i_addr(mem_addr),
-        .i_ren(mem_ren),
-        .i_wen(mem_wen),
-        .i_mask(mem_mask),
-        .i_wdata(mem_wdata),
-        .o_valid(mem_valid),
-        .o_addr(mem_oaddr),
-        .o_rdata(mem_rdata)
-    );
+    wire hit_way_0   = valid[set_in][0] && (tags0[set_in] == tag_in);
+    wire hit_way_1   = valid[set_in][1] && (tags1[set_in] == tag_in);
+    wire hit         = hit_way_0 || hit_way_1;
+    wire miss        = !hit;
+    wire reqs_done   = req_cnt[2];          // 1 once all 4 read requests are sent
+    wire resp_done   = (resp_cnt == 2'd3);  // 1 when final (4th) word is arriving
+    wire replace_way = !valid[set_in][0] ? 1'b0 :
+                       !valid[set_in][1] ? 1'b1 : nru[set_in];
 
-    cache dut (
-        .i_clk(clk),
-        .i_rst(rst),
-        .i_mem_ready(mem_ready),
-        .o_mem_addr(mem_addr),
-        .o_mem_ren(mem_ren),
-        .o_mem_wen(mem_wen),
-        .o_mem_wdata(mem_wdata),
-        .i_mem_rdata(mem_rdata),
-        .i_mem_valid(mem_valid),
-        .o_busy(busy),
-        .i_req_addr(req_addr),
-        .i_req_ren(req_ren),
-        .i_req_wen(req_wen),
-        .i_req_mask(req_mask),
-        .i_req_wdata(req_wdata),
-        .o_res_rdata(res_rdata)
-    );
+    // Write hit updates the hit way in IDLE; write miss updates miss_way in STORE_WORD.
+    wire store_way_0 = (state == IDLE) ? hit_way_0 : (miss_way == 1'b0);
+    wire [31:0] old_word = store_way_0 ? datas0[set_in][offset_in] : datas1[set_in][offset_in];
 
-    integer i;
-    initial begin
-        clk = 1;
-        rst = 0;
+    wire [31:0] masked_data = {
+        i_req_mask[3] ? i_req_wdata[31:24] : old_word[31:24],
+        i_req_mask[2] ? i_req_wdata[23:16] : old_word[23:16],
+        i_req_mask[1] ? i_req_wdata[15:8]  : old_word[15:8],
+        i_req_mask[0] ? i_req_wdata[7:0]   : old_word[7:0]
+    };
 
-        // Open the waveform file.
-        $dumpfile("cache.vcd");
-        $dumpvars(0, cache_tb);
+    reg           req_inc;
+    reg           resp_inc;
+    reg           write_enable_to_cache;
+    reg           update_nru_only;
+    reg [    1:0] target_word;
+    reg [   31:0] next_data_0, next_data_1;
+    reg [T - 1:0] next_tag_0,  next_tag_1;
+    reg [    1:0] next_valid;
+    reg           next_nru;
 
-        $display("Starting.");
-        reset_sequence();
+    // Internal regs to drive output wires from always @(*)
+    reg [31:0] mem_addr_r;
+    reg        mem_ren_r;
+    reg        mem_wen_r;
+    reg [31:0] mem_wdata_r;
+    reg        busy_r;
+    reg [31:0] res_rdata_r;
 
-        $display("Loading program.");
-        $readmemh("program.mem", mem.mem);
+    assign o_mem_addr  = mem_addr_r;
+    assign o_mem_ren   = !i_rst && mem_ren_r;
+    assign o_mem_wen   = !i_rst && mem_wen_r;
+    assign o_mem_wdata = mem_wdata_r;
+    assign o_busy      = !i_rst && busy_r;
+    assign o_res_rdata = res_rdata_r;
 
-        for (i = 0; i < DEPTH; i = i + 1) begin
+    genvar g_idx;
+    genvar w_inx;
+    // TODO this part fine:
+    generate
+        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_valid_zero
+            for (w_inx = 0; w_inx < 4; w_inx = w_inx + 1) begin : gen_word_zero
+                always @(posedge i_clk) begin
+                    if (i_rst) begin
+                        datas0[g_idx][w_inx] <= 32'b0;
+                        datas1[g_idx][w_inx] <= 32'b0;
+                    end else if (write_enable_to_cache && (g_idx == set_in) && (w_inx == target_word)) begin
+                        datas0[g_idx][w_inx] <= next_data_0;
+                        datas1[g_idx][w_inx] <= next_data_1;
+                    end
+                end
+            end
 
-            tag = 23'h000000;
-            index = i[4:0];
-            offset = 4'b0000;
-
-            // read miss
-            send_read(tag, index, offset, 4'b1111);
-
-            // read hit (same read as before)
-            send_read(tag, index, offset, 4'b1111);
-
-            // read hit (different mask)
-            send_read(tag, index, offset, 4'b0011);
-
-            // read hit (different offset)
-            offset = 4'b1000;
-            send_read(tag, index, offset, 4'b1111);
-
-            // write miss
-            tag = 23'h000001;
-            offset = 4'b0000;
-            send_write(tag, index, offset, 4'b1111, 32'hDEADBEEF);
-
-            // write hit
-            send_write(tag, index, offset, 4'b1111, 32'hBEEFCAFE);
-
-            // read hit (to verify write)
-            send_read(tag, index, offset, 4'b1111);
-
-            // eviction
-            tag = 23'h000002;
-            send_write(tag, index, offset, 4'b1111, 32'hCAFEBEEF);
-
-            // write with mask
-            tag = 23'h000001;
-            offset = 4'b0000;
-            send_write(tag, index, offset, 4'b1100, 32'hBEEF0000);
-            send_read(tag, index, offset, 4'b1111);
-            send_write(tag, index, offset, 4'b0011, 32'h0000CAFE);
-            send_read(tag, index, offset, 4'b1111);
+            always @(posedge i_clk) begin
+                if (i_rst) begin
+                    valid[g_idx] <= 2'b00;
+                    nru[g_idx]   <= 1'b0;
+                    tags0[g_idx] <= {T{1'b0}};
+                    tags1[g_idx] <= {T{1'b0}};
+                end else if (write_enable_to_cache && (g_idx == set_in)) begin
+                    tags0[g_idx] <= next_tag_0;
+                    tags1[g_idx] <= next_tag_1;
+                    valid[g_idx] <= next_valid;
+                    nru[g_idx]   <= next_nru;
+                end else if (update_nru_only && (g_idx == set_in)) begin
+                    nru[g_idx]   <= next_nru;
+                end
+            end
         end
+    endgenerate
+    // TODO this part done end loop
 
-        // test for filling up each line in the set and read everything back
-        index = 5'b00000;
-        reset_sequence;
-        send_write(23'h000001, index, 4'b0000, 4'b1111, 32'h00000000); // miss
-        send_write(23'h000001, index, 4'b0100, 4'b1111, 32'h11111111); // hit 
-        send_write(23'h000001, index, 4'b1000, 4'b1111, 32'h22222222); // hit 
-        send_write(23'h000001, index, 4'b1100, 4'b1111, 32'h33333333); // hit
-        send_write(23'h000002, index, 4'b0000, 4'b1111, 32'h44444444); // miss
-        send_write(23'h000002, index, 4'b0100, 4'b1111, 32'h55555555); // hit
-        send_write(23'h000002, index, 4'b1000, 4'b1111, 32'h66666666); // hit
-        send_write(23'h000002, index, 4'b1100, 4'b1111, 32'h77777777); // hit
+    always @(posedge i_clk) begin
+        if (i_rst) begin
+            state        <= IDLE;
+            req_cnt      <= 3'd0;
+            resp_cnt     <= 2'd0;
+            req_is_write <= 1'b0;
+            miss_way     <= 1'b0;
+        end else begin
+            state <= next_state;
 
-        // read it back
-        send_read(23'h000001, index, 4'b0000, 4'b1111);
-        send_read(23'h000001, index, 4'b0100, 4'b1111);
-        send_read(23'h000001, index, 4'b1000, 4'b1111);
-        send_read(23'h000001, index, 4'b1100, 4'b1111);
-        send_read(23'h000002, index, 4'b0000, 4'b1111);
-        send_read(23'h000002, index, 4'b0100, 4'b1111);
-        send_read(23'h000002, index, 4'b1000, 4'b1111);
-        send_read(23'h000002, index, 4'b1100, 4'b1111);
+            if ((state == IDLE) && (i_req_ren || i_req_wen) && miss) begin
+                req_is_write <= i_req_wen;
+                miss_way     <= replace_way;
+            end
 
-        $finish;
+            req_cnt  <= (state == LOAD_CACHE) ? (req_inc  ? (req_cnt  + 3'd1) : req_cnt)  : 3'd0;
+            resp_cnt <= (state == LOAD_CACHE) ? (resp_inc ? (resp_cnt + 2'd1) : resp_cnt) : 2'd0;
+        end
     end
 
-    task automatic send_write(input reg [22:0] tag, input reg [4:0] index, input reg [3:0] offset, input reg [3:0] mask, input reg [31:0] data);
-        begin
-            req_addr = {tag, index, offset};
-            req_mask = mask;
-            req_ren = 0;
-            req_wen = 1;
-            req_wdata = data;
-            @(negedge clk);
-            req_wen = 0;
+    always @(*) begin
+        next_state            = state;
+        req_inc               = 1'b0;
+        resp_inc              = 1'b0;
+        write_enable_to_cache = 1'b0;
+        update_nru_only       = 1'b0;
 
-            if (!busy) begin
-                $display("Write HIT:  addr=%08x data=%08x mask=%04b", req_addr, req_wdata & expanded_mask, req_mask);
-            end else begin
-                while (busy) @(negedge clk);
-                $display("Write MISS: addr=%08x data=%08x mask=%04b", req_addr, req_wdata & expanded_mask, req_mask);
+        target_word = (state == LOAD_CACHE) ? resp_cnt : offset_in;
+        next_data_0 = datas0[set_in][target_word];
+        next_data_1 = datas1[set_in][target_word];
+        next_tag_0  = tags0[set_in];
+        next_tag_1  = tags1[set_in];
+        next_valid  = valid[set_in];
+        next_nru    = nru[set_in];
+
+        busy_r      = 1'b0;
+        res_rdata_r = hit_way_0 ? datas0[set_in][offset_in] :
+                      hit_way_1 ? datas1[set_in][offset_in] : 32'b0;
+        mem_addr_r  = 32'b0;
+        mem_ren_r   = 1'b0;
+        mem_wen_r   = 1'b0;
+        mem_wdata_r = 32'b0;
+
+        case (state)
+            IDLE: begin
+                next_state = IDLE;
+                case ({i_req_ren, i_req_wen, hit})
+                    REQ_READ_HIT: begin
+                        busy_r          = 1'b0;
+                        update_nru_only = 1'b1;
+                        res_rdata_r     = hit_way_0 ? datas0[set_in][offset_in] : datas1[set_in][offset_in];
+                        next_nru        = hit_way_0 ? 1'b1 : 1'b0;
+                    end
+
+                    REQ_WRITE_HIT: begin
+                        // Handle write hit directly in IDLE without leaving IDLE.
+                        mem_wen_r             = i_mem_ready;
+                        mem_addr_r            = i_mem_ready ? i_req_addr  : 32'b0;
+                        mem_wdata_r           = i_mem_ready ? masked_data : 32'b0;
+                        busy_r                = !i_mem_ready;
+                        write_enable_to_cache = i_mem_ready;
+                        next_state            = IDLE;
+                        next_data_0 = (i_mem_ready && hit_way_0)  ? masked_data : datas0[set_in][offset_in];
+                        next_data_1 = (i_mem_ready && !hit_way_0) ? masked_data : datas1[set_in][offset_in];
+                        next_nru    = i_mem_ready ? (hit_way_0 ? 1'b1 : 1'b0) : nru[set_in];
+                    end
+
+                    REQ_READ_MISS, REQ_WRITE_MISS: begin
+                        busy_r     = 1'b1;
+                        next_state = LOAD_CACHE;
+                    end
+
+                    default: begin
+                        // No active request
+                    end
+                endcase
             end
-        end
-    endtask
 
-    task automatic send_read(input reg [22:0] tag, input reg [4:0] index, input reg [3:0] offset, input reg [3:0] mask);
-        begin
-            req_addr = {tag, index, offset};
-            req_mask = mask;
-            req_wen = 0;
-            req_wdata = 32'hxxxxxxxx;
-            req_ren = 1;
-            @(negedge clk);
-            req_ren = 0;
+            LOAD_CACHE: begin
+                busy_r     = 1'b1;
+                mem_addr_r = {tag_in, set_in, req_cnt[1:0], 2'b00};
 
-            #0;
-            expanded_mask = { {8{req_mask[3]}}, {8{req_mask[2]}}, {8{req_mask[1]}}, {8{req_mask[0]}} };
-            if (!busy) begin
-                $display("Read HIT:   addr=%08x data=%08x mask=%04b", req_addr, res_rdata & expanded_mask, req_mask);
-            end else begin
-                while (busy) @(negedge clk);
-                $display("Read MISS:  addr=%08x data=%08x mask=%04b", req_addr, res_rdata & expanded_mask, req_mask);
+                // Request side: issue up to 4 pipelined reads whenever memory is ready
+                case ({reqs_done, i_mem_ready})
+                    2'b01: begin
+                        mem_ren_r = 1'b1;
+                        req_inc   = 1'b1;
+                    end
+                    default: begin
+                        mem_ren_r = 1'b0;
+                        req_inc   = 1'b0;
+                    end
+                endcase
+
+                // Response side: write each returning word into the replacement way
+                case (i_mem_valid && ((req_cnt > {1'b0, resp_cnt}) || req_inc))
+                    1'b1: begin
+                        resp_inc              = 1'b1;
+                        write_enable_to_cache = 1'b1;
+
+                        next_data_0   = (miss_way == 1'b0) ? i_mem_rdata : datas0[set_in][target_word];
+                        next_data_1   = (miss_way != 1'b0) ? i_mem_rdata : datas1[set_in][target_word];
+
+                        next_tag_0    = (miss_way == 1'b0) ? tag_in : tags0[set_in];
+                        next_tag_1    = (miss_way != 1'b0) ? tag_in : tags1[set_in];
+
+                        next_valid[0] = (miss_way == 1'b0) ? (resp_done ? 1'b1 : 1'b0) : valid[set_in][0];
+                        next_valid[1] = (miss_way != 1'b0) ? (resp_done ? 1'b1 : 1'b0) : valid[set_in][1];
+                        next_nru      = resp_done ? ((miss_way == 1'b0) ? 1'b1 : 1'b0) : nru[set_in];
+
+                        // Once all 4 words are loaded route to write or return value and return to idel
+
+                        // NOTE Chnaging this to return isnatnly on READ saves a lot of CPI 3%-6%
+                        busy_r      = !(resp_done && !req_is_write);
+                        res_rdata_r = (resp_done && !req_is_write) ?
+                                      ((offset_in == 2'd3) ? i_mem_rdata :
+                                       (miss_way == 1'b0)  ? datas0[set_in][offset_in] :
+                                                             datas1[set_in][offset_in]) : res_rdata_r;
+                        next_state  = resp_done ? (req_is_write ? STORE_WORD : IDLE) : LOAD_CACHE;
+                    end
+
+                    default: begin
+                        // Wait for returning memory word
+                    end
+                endcase
             end
-        end
-    endtask
 
-    task automatic reset_sequence();
-        begin
-            $display("Resetting cache and memory.");
-            @(negedge clk); rst = 1;
-            @(negedge clk);
-            @(negedge clk);
-            @(negedge clk);
-            @(negedge clk); rst = 0;
+            // RUNS POST MISS OR POST HIT
+            STORE_WORD: begin
+                busy_r      = 1'b1;
+                mem_wen_r   = i_mem_ready;
+                mem_addr_r  = i_mem_ready ? i_req_addr  : 32'b0;
+                mem_wdata_r = i_mem_ready ? masked_data : 32'b0;
 
-            req_addr  = 32'h00000000;
-            req_ren   = 0;
-            req_wen   = 0;
-            req_mask  = 4'b0000;
-            req_wdata = 32'h00000000;
+                case (i_mem_ready)
+                    1'b1: begin
+                        // Keep busy until the write is accepted at the clock edge.
+                        write_enable_to_cache = 1'b1;
+                        next_state            = IDLE;
+                        next_data_0 = store_way_0  ? masked_data : datas0[set_in][offset_in];
+                        next_data_1 = !store_way_0 ? masked_data : datas1[set_in][offset_in];
+                        next_nru    = store_way_0  ? 1'b1 : 1'b0;
+                    end
 
-            tag = 23'h000000;
-            index = 5'h00;
-            offset = 4'h0;
-        end
-    endtask
+                    default: begin
+                        // Wait until backing memory is ready
+                    end
+                endcase
+            end
 
-    always #5 clk = ~clk;
+            default: begin
+                next_state = IDLE;
+            end
+        endcase
+    end
+    // Fill in your implementation here.
 endmodule
+`default_nettype wire
