@@ -350,7 +350,7 @@ module cache (
                 endcase
             end
 
-            // RUNS POST MISS only;
+            // RUNS POST MISS only
             STORE_WORD: begin
                 busy_r      = 1'b1;
                 mem_wen_r   = i_mem_ready && !hold_valid;
