@@ -1,5 +1,3 @@
-`default_nettype none
-
 module cache (
     // Global clock.
     input  wire        i_clk,
@@ -163,6 +161,44 @@ module cache (
         end
     end
 
+    reg         vc_lookup_en;
+    reg         vc_evict_en;
+    reg         vc_promote_en;
+    wire        vc_hit;
+    wire [31:0] vc_rdata;
+    wire [31:0] vc_word0;
+    wire [31:0] vc_word1;
+    wire [31:0] vc_word2;
+    wire [31:0] vc_word3;
+
+    wire         vc_evict_way   = ((state == IDLE) && vc_hit) ? replace_way : miss_way;
+    wire [T-1:0] evict_tag_val  = (vc_evict_way == 1'b0) ? tags0[set_in] : tags1[set_in];
+    wire [31:0]  evict_addr_val = {evict_tag_val, set_in, 4'b0000};
+    wire [31:0]  evict_w0_val   = (vc_evict_way == 1'b0) ? datas0[set_in][0] : datas1[set_in][0];
+    wire [31:0]  evict_w1_val   = (vc_evict_way == 1'b0) ? datas0[set_in][1] : datas1[set_in][1];
+    wire [31:0]  evict_w2_val   = (vc_evict_way == 1'b0) ? datas0[set_in][2] : datas1[set_in][2];
+    wire [31:0]  evict_w3_val   = (vc_evict_way == 1'b0) ? datas0[set_in][3] : datas1[set_in][3];
+
+    victim_cache u_victim_cache (
+        .i_clk         (i_clk),
+        .i_rst         (i_rst),
+        .i_lookup_en   (vc_lookup_en),
+        .i_req_addr    (i_req_addr),
+        .i_word_sel    (offset_in),
+        .o_hit         (vc_hit),
+        .o_rdata       (vc_rdata),
+        .o_word0       (vc_word0),
+        .o_word1       (vc_word1),
+        .o_word2       (vc_word2),
+        .o_word3       (vc_word3),
+        .i_evict_en    (vc_evict_en),
+        .i_evict_addr  (evict_addr_val),
+        .i_evict_word0 (evict_w0_val),
+        .i_evict_word1 (evict_w1_val),
+        .i_evict_word2 (evict_w2_val),
+        .i_evict_word3 (evict_w3_val)
+    );
+
     reg           req_inc;
     reg           resp_inc;
     reg           write_enable_to_cache;
@@ -190,6 +226,7 @@ module cache (
 
     genvar g_idx;
     genvar w_inx;
+    // TODO this part fine:
     generate
         for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_valid_zero
             for (w_inx = 0; w_inx < 4; w_inx = w_inx + 1) begin : gen_word_zero
@@ -197,6 +234,16 @@ module cache (
                     if (i_rst) begin
                         datas0[g_idx][w_inx] <= 32'b0;
                         datas1[g_idx][w_inx] <= 32'b0;
+                    end else if (vc_promote_en && (g_idx == set_in)) begin
+                        if (replace_way == 1'b0) begin
+                            datas0[g_idx][w_inx] <= (w_inx == 2'd0) ? vc_word0 :
+                                                    (w_inx == 2'd1) ? vc_word1 :
+                                                    (w_inx == 2'd2) ? vc_word2 : vc_word3;
+                        end else begin
+                            datas1[g_idx][w_inx] <= (w_inx == 2'd0) ? vc_word0 :
+                                                    (w_inx == 2'd1) ? vc_word1 :
+                                                    (w_inx == 2'd2) ? vc_word2 : vc_word3;
+                        end
                     end else if (write_enable_to_cache && (g_idx == set_in) && (w_inx == target_word)) begin
                         datas0[g_idx][w_inx] <= next_data_0;
                         datas1[g_idx][w_inx] <= next_data_1;
@@ -221,6 +268,7 @@ module cache (
             end
         end
     endgenerate
+    // TODO this part done end loop
 
     always @(posedge i_clk) begin
         if (i_rst) begin
@@ -248,6 +296,9 @@ module cache (
         resp_inc              = 1'b0;
         write_enable_to_cache = 1'b0;
         update_nru_only       = 1'b0;
+        vc_lookup_en          = 1'b0;
+        vc_evict_en           = 1'b0;
+        vc_promote_en         = 1'b0;
 
         target_word = (state == LOAD_CACHE) ? resp_cnt : offset_in;
         next_data_0 = datas0[set_in][target_word];
@@ -289,9 +340,33 @@ module cache (
                         next_nru    = hit_way_0 ? 1'b1 : 1'b0;
                     end
 
-                    REQ_READ_MISS, REQ_WRITE_MISS: begin
-                        busy_r     = 1'b1;
-                        next_state = LOAD_CACHE;
+                    REQ_READ_MISS: begin
+                        vc_lookup_en = 1'b1;
+                        vc_promote_en = vc_hit;
+                        vc_evict_en   = vc_hit && valid[set_in][replace_way];
+                        write_enable_to_cache = vc_hit;
+                        next_tag_0    = (vc_hit && (replace_way == 1'b0)) ? tag_in : tags0[set_in];
+                        next_tag_1    = (vc_hit && (replace_way == 1'b1)) ? tag_in : tags1[set_in];
+                        next_valid[0] = (vc_hit && (replace_way == 1'b0)) ? 1'b1 : valid[set_in][0];
+                        next_valid[1] = (vc_hit && (replace_way == 1'b1)) ? 1'b1 : valid[set_in][1];
+                        next_nru      = vc_hit ? ((replace_way == 1'b0) ? 1'b1 : 1'b0) : nru[set_in];
+                        busy_r        = vc_hit ? 1'b0 : 1'b1;
+                        res_rdata_r   = vc_hit ? vc_rdata : 32'b0;
+                        next_state    = vc_hit ? IDLE : LOAD_CACHE;
+                    end
+
+                    REQ_WRITE_MISS: begin
+                        vc_lookup_en = 1'b1;
+                        vc_promote_en = vc_hit;
+                        vc_evict_en   = vc_hit && valid[set_in][replace_way];
+                        write_enable_to_cache = vc_hit;
+                        next_tag_0    = (vc_hit && (replace_way == 1'b0)) ? tag_in : tags0[set_in];
+                        next_tag_1    = (vc_hit && (replace_way == 1'b1)) ? tag_in : tags1[set_in];
+                        next_valid[0] = (vc_hit && (replace_way == 1'b0)) ? 1'b1 : valid[set_in][0];
+                        next_valid[1] = (vc_hit && (replace_way == 1'b1)) ? 1'b1 : valid[set_in][1];
+                        next_nru      = vc_hit ? ((replace_way == 1'b0) ? 1'b1 : 1'b0) : nru[set_in];
+                        busy_r        = 1'b1;
+                        next_state    = vc_hit ? STORE_WORD : LOAD_CACHE;
                     end
 
                     default: begin
@@ -321,6 +396,7 @@ module cache (
                     1'b1: begin
                         resp_inc              = 1'b1;
                         write_enable_to_cache = 1'b1;
+                        vc_evict_en           = resp_done && valid[set_in][miss_way];
 
                         next_data_0   = (miss_way == 1'b0) ? i_mem_rdata : datas0[set_in][target_word];
                         next_data_1   = (miss_way != 1'b0) ? i_mem_rdata : datas1[set_in][target_word];
@@ -328,12 +404,11 @@ module cache (
                         next_tag_0    = (miss_way == 1'b0) ? tag_in : tags0[set_in];
                         next_tag_1    = (miss_way != 1'b0) ? tag_in : tags1[set_in];
 
-                        next_valid[0] = (miss_way == 1'b0) ? (resp_done ? 1'b1 : 1'b0) : valid[set_in][0];
-                        next_valid[1] = (miss_way != 1'b0) ? (resp_done ? 1'b1 : 1'b0) : valid[set_in][1];
+                        next_valid[0] = (miss_way == 1'b0) ? (resp_done ? 1'b1 : valid[set_in][0]) : valid[set_in][0];
+                        next_valid[1] = (miss_way != 1'b0) ? (resp_done ? 1'b1 : valid[set_in][1]) : valid[set_in][1];
                         next_nru      = resp_done ? ((miss_way == 1'b0) ? 1'b1 : 1'b0) : nru[set_in];
 
                         // Once all 4 words are loaded route to write or return value and return to idel
-
                         // NOTE Chnaging this to return isnatnly on READ saves a lot of CPI 3%-6%
                         busy_r      = !(resp_done && !req_is_write);
                         res_rdata_r = (resp_done && !req_is_write) ?
@@ -349,7 +424,7 @@ module cache (
                 endcase
             end
 
-            // RUNS POST MISS only
+            // RUNS POST MISS OR POST HIT
             STORE_WORD: begin
                 busy_r      = 1'b1;
                 mem_wen_r   = i_mem_ready && !hold_valid;
@@ -379,4 +454,3 @@ module cache (
     end
     // Fill in your implementation here.
 endmodule
-`default_nettype wire
