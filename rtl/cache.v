@@ -142,7 +142,6 @@ module cache (
     reg [31:0] hold_addr;
     reg [31:0] hold_data;
 
-
     // THIS is essetially needed beocuse if you dont use this it will asset o_bussy wich is trure
     // beocuse your still wrttiing to memeory but the cache itself is not bussy so theortically you can move on now
     wire hold_drain    = !i_rst && hold_valid && i_mem_ready;
@@ -238,8 +237,8 @@ module cache (
                 miss_way     <= replace_way;
             end
 
-            req_cnt  <= (state == LOAD_CACHE) ? (req_inc  ? (req_cnt  + 3'd1) : req_cnt)  : 3'd0;
-            resp_cnt <= (state == LOAD_CACHE) ? (resp_inc ? (resp_cnt + 2'd1) : resp_cnt) : 2'd0;
+            req_cnt  <= (state == LOAD_CACHE) ? (req_inc  ? (req_cnt  + 3'b001) : req_cnt)  : 3'b000;
+            resp_cnt <= (state == LOAD_CACHE) ? (resp_inc ? (resp_cnt + 2'b01)  : resp_cnt) : 2'b00;
         end
     end
 
