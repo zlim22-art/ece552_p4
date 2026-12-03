@@ -161,6 +161,8 @@ module cache (
         end
     end
 
+    
+
     reg         vc_lookup_en;
     reg         vc_evict_en;
     reg         vc_promote_en;
@@ -199,6 +201,7 @@ module cache (
         .i_evict_word3 (evict_w3_val)
     );
 
+
     reg           req_inc;
     reg           resp_inc;
     reg           write_enable_to_cache;
@@ -209,7 +212,6 @@ module cache (
     reg [    1:0] next_valid;
     reg           next_nru;
 
-    // Internal regs to drive output wires from always @(*)
     reg [31:0] mem_addr_r;
     reg        mem_ren_r;
     reg        mem_wen_r;
