@@ -1,3 +1,6 @@
+
+`default_nettype none
+
 module hart #(
     // After reset, the program counter (PC) should be initialized to this
     // address and start executing instructions from there.
@@ -672,7 +675,7 @@ module hart #(
         end
     end
 
-    cache cache_inst (
+    ins_cache cache_inst (
         .i_clk(i_clk), .i_rst(i_rst),
         .i_mem_ready(i_imem_ready), .i_mem_valid(i_imem_valid),
         .o_mem_addr(o_imem_raddr), .o_mem_ren(o_imem_ren),
