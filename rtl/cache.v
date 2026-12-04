@@ -59,9 +59,9 @@ module cache (
         REQ_WRITE_MISS = 3'b010;
 
     reg [2:0] state, next_state;
-    reg [2:0] req_cnt;      // 3'b000..3'b100: counts read requests issued to memory
-    reg [1:0] resp_cnt;     // 2'b00..2'b11: counts returning words written to cache
-    reg [1:0] wb_cnt;       // 2'b00..2'b11: counts dirty words flushed in STORE_WORD
+    reg [2:0] req_cnt;      
+    reg [1:0] resp_cnt;     
+    reg [1:0] wb_cnt;      
     reg       req_is_write;
     reg [1:0] miss_way;
     reg       write_back_time;
@@ -81,7 +81,6 @@ module cache (
     wire resp_done = (resp_cnt == 2'b11);
     wire wb_done   = (wb_cnt == 2'b11);
 
-    // Pop/evict any invalid way first, otherwise pop the bottom of the stack (2'b11)
     wire [1:0] pop_way = !valid[set_in][0]         ? 2'b00 :
                          !valid[set_in][1]         ? 2'b01 :
                          !valid[set_in][2]         ? 2'b10 :
@@ -112,7 +111,6 @@ module cache (
         i_req_mask[0] ? i_req_wdata[7:0]   : old_word[7:0]
     };
 
-    // Victim tag & data word for dirty write-back in STORE_WORD
     wire [T - 1:0] miss_tag  = (miss_way == 2'b00) ? tags0[set_in] :
                                (miss_way == 2'b01) ? tags1[set_in] :
                                (miss_way == 2'b10) ? tags2[set_in] : tags3[set_in];
@@ -408,8 +406,7 @@ module cache (
                 endcase
             end
 
-            // Case 1 (write_back_time == 1): flush all 4 dirty words before LOAD_CACHE
-            // Case 2 (write_back_time == 0): apply write-miss word to cache after LOAD_CACHE
+            LOAD_CACHE
             STORE_WORD: begin
                 busy_r = 1'b1;
 
