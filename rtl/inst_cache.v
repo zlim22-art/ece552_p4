@@ -212,38 +212,63 @@ module ins_cache (
     assign o_busy      = !i_rst && busy_r;
     assign o_res_rdata = res_rdata_r;
 
+    // chnaged to see if it owuld compile
     genvar g_idx;
-    genvar w_inx;
     generate
-        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_valid_zero
-            for (w_inx = 0; w_inx < 4; w_inx = w_inx + 1) begin : gen_word_zero
-                always @(posedge i_clk) begin
-                    if (i_rst) begin
-                        datas0[g_idx][w_inx] <= 32'b0;
-                        datas1[g_idx][w_inx] <= 32'b0;
-                        datas2[g_idx][w_inx] <= 32'b0;
-                        datas3[g_idx][w_inx] <= 32'b0;
-                    end else if (write_enable_to_cache && (g_idx == set_in) && (w_inx == target_word)) begin
-                        datas0[g_idx][w_inx] <= next_data_0;
-                        datas1[g_idx][w_inx] <= next_data_1;
-                        datas2[g_idx][w_inx] <= next_data_2;
-                        datas3[g_idx][w_inx] <= next_data_3;
-                    end
-                end
-            end
-
+        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_sets
             always @(posedge i_clk) begin
                 if (i_rst) begin
+                    datas0[g_idx][0] <= 32'b0;
+                    datas0[g_idx][1] <= 32'b0;
+                    datas0[g_idx][2] <= 32'b0;
+                    datas0[g_idx][3] <= 32'b0;
+
+                    datas1[g_idx][0] <= 32'b0;
+                    datas1[g_idx][1] <= 32'b0;
+                    datas1[g_idx][2] <= 32'b0;
+                    datas1[g_idx][3] <= 32'b0;
+
+                    datas2[g_idx][0] <= 32'b0;
+                    datas2[g_idx][1] <= 32'b0;
+                    datas2[g_idx][2] <= 32'b0;
+                    datas2[g_idx][3] <= 32'b0;
+
+                    datas3[g_idx][0] <= 32'b0;
+                    datas3[g_idx][1] <= 32'b0;
+                    datas3[g_idx][2] <= 32'b0;
+                    datas3[g_idx][3] <= 32'b0;
+
                     valid[g_idx]     <= 4'b0000;
                     level0[g_idx]    <= 2'b00;
                     level1[g_idx]    <= 2'b01;
                     level2[g_idx]    <= 2'b10;
                     pop_level[g_idx] <= 2'b11;
+
                     tags0[g_idx]     <= {T{1'b0}};
                     tags1[g_idx]     <= {T{1'b0}};
                     tags2[g_idx]     <= {T{1'b0}};
                     tags3[g_idx]     <= {T{1'b0}};
                 end else if (write_enable_to_cache && (g_idx == set_in)) begin
+                    datas0[g_idx][0] <= (target_word == 2'b00) ? next_data_0 : datas0[g_idx][0];
+                    datas0[g_idx][1] <= (target_word == 2'b01) ? next_data_0 : datas0[g_idx][1];
+                    datas0[g_idx][2] <= (target_word == 2'b10) ? next_data_0 : datas0[g_idx][2];
+                    datas0[g_idx][3] <= (target_word == 2'b11) ? next_data_0 : datas0[g_idx][3];
+
+                    datas1[g_idx][0] <= (target_word == 2'b00) ? next_data_1 : datas1[g_idx][0];
+                    datas1[g_idx][1] <= (target_word == 2'b01) ? next_data_1 : datas1[g_idx][1];
+                    datas1[g_idx][2] <= (target_word == 2'b10) ? next_data_1 : datas1[g_idx][2];
+                    datas1[g_idx][3] <= (target_word == 2'b11) ? next_data_1 : datas1[g_idx][3];
+
+                    datas2[g_idx][0] <= (target_word == 2'b00) ? next_data_2 : datas2[g_idx][0];
+                    datas2[g_idx][1] <= (target_word == 2'b01) ? next_data_2 : datas2[g_idx][1];
+                    datas2[g_idx][2] <= (target_word == 2'b10) ? next_data_2 : datas2[g_idx][2];
+                    datas2[g_idx][3] <= (target_word == 2'b11) ? next_data_2 : datas2[g_idx][3];
+
+                    datas3[g_idx][0] <= (target_word == 2'b00) ? next_data_3 : datas3[g_idx][0];
+                    datas3[g_idx][1] <= (target_word == 2'b01) ? next_data_3 : datas3[g_idx][1];
+                    datas3[g_idx][2] <= (target_word == 2'b10) ? next_data_3 : datas3[g_idx][2];
+                    datas3[g_idx][3] <= (target_word == 2'b11) ? next_data_3 : datas3[g_idx][3];
+
                     tags0[g_idx]     <= next_tag_0;
                     tags1[g_idx]     <= next_tag_1;
                     tags2[g_idx]     <= next_tag_2;

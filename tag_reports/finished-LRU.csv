@@ -20,10 +20,10 @@ Test,Cycles,Instructions,CPI
 19sub,438,114,3.842105
 20xor,245,63,3.888889
 21xori,153,38,4.026316
-cache_trash,3613,1419,2.546159
+cache_trash,1853,1419,1.305849
 exhaustive_nobranch,194,43,4.511628
 factorial_2,169,50,3.380000
 factorial_5,311,137,2.270073
 insertion,117667,78566,1.497683
-matrrix_tranpsose,18824,7599,2.477168
+matrrix_tranpsose,20083,7599,2.642848
 sort,3056,1914,1.596656
