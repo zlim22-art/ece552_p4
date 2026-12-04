@@ -26,10 +26,10 @@ module hart_tb #(
     wire [31:0] retire_dmem_rdata;
     wire [31:0] retire_dmem_wdata;
 
-    // Instruction memory.
+    // Instruction memory (64 KB).
     wire imem_ready, imem_ren, imem_valid;
     memory #(
-        .SIZE(1024),
+        .SIZE(65536),
         .LATENCY(4),
         .INTERVAL(2)
     ) imem (
@@ -45,10 +45,10 @@ module hart_tb #(
         .o_rdata(imem_rdata)
     );
 
-    // Data memory.
+    // Data memory (64 KB).
     wire dmem_ready, dmem_valid;
     memory #(
-        .SIZE(1024),
+        .SIZE(65536),
         .LATENCY(4),
         .INTERVAL(2)
     ) dmem (
@@ -114,9 +114,10 @@ module hart_tb #(
             $dumpvars(0, hart_tb);
         end
 
-        // Load the test program into memory at address 0.
+        // Load the test program into both instruction and data memory at address 0.
         $display("Loading program.");
         $readmemh("program.mem", imem.mem);
+        $readmemh("program.mem", dmem.mem);
 
         // Reset the dut.
         $display("Resetting hart.");
@@ -125,7 +126,9 @@ module hart_tb #(
         @(negedge clk);
         @(negedge clk); rst = 0;
 
-        $display("%-10s %-8s %-14s %-14s %s", "PC", "Inst", "rs1", "rs2", "[rd, load, store]");
+        if (DEBUG)
+            $display("%-10s %-8s %-14s %-14s %s", "PC", "Inst", "rs1", "rs2", "[rd, load, store]");
+
         cycles = 0;
         run = 1;
         num_instructions = 0;
@@ -136,51 +139,53 @@ module hart_tb #(
             if (valid) begin
                 num_instructions = num_instructions + 1;
 
-                // Base information for all instructions.
-                if (inst[3:0] == 4'b0111 || inst[6:0] == 7'b111_0011 || inst[6:0] == 7'b110_1111)
-                    $write("[%08h] %08h r[--]=-------- r[--]=--------", pc, inst);
-                else if (inst[6:0] == 7'b001_0011 || inst[6:0] == 7'b000_0011 ||
-                          inst[6:0] == 7'b110_0111)
-                    $write("[%08h] %08h r[%d]=%08h r[--]=--------", pc, inst, rs1_raddr, rs1_rdata);
-                else
-                    $write("[%08h] %08h r[%d]=%08h r[%d]=%08h", pc, inst, rs1_raddr, rs1_rdata, rs2_raddr, rs2_rdata);
+                if (DEBUG) begin
+                    // Base information for all instructions.
+                    if (inst[3:0] == 4'b0111 || inst[6:0] == 7'b111_0011 || inst[6:0] == 7'b110_1111)
+                        $write("[%08h] %08h r[--]=-------- r[--]=--------", pc, inst);
+                    else if (inst[6:0] == 7'b001_0011 || inst[6:0] == 7'b000_0011 ||
+                              inst[6:0] == 7'b110_0111)
+                        $write("[%08h] %08h r[%d]=%08h r[--]=--------", pc, inst, rs1_raddr, rs1_rdata);
+                    else
+                        $write("[%08h] %08h r[%d]=%08h r[%d]=%08h", pc, inst, rs1_raddr, rs1_rdata, rs2_raddr, rs2_rdata);
 
-                // Only display write information for instructions that write.
-                if (rd_waddr != 5'd0)
-                    $write(" w[%d]=%08h", rd_waddr, rd_wdata);
-                // Only display memory information for load/store instructions.
-                if (retire_dmem_ren) begin
-                    $write(" l[%08h,%04b]=", retire_dmem_addr, retire_dmem_mask);
-                    if (retire_dmem_mask[3])
-                        $write("%02h", retire_dmem_rdata[31:24]);
-                    else
-                        $write("--");
-                    if (retire_dmem_mask[2])
-                        $write("%02h", retire_dmem_rdata[23:16]);
-                    else
-                        $write("--");
-                    if (retire_dmem_mask[1])
-                        $write("%02h", retire_dmem_rdata[15: 8]);
-                    else
-                        $write("--");
-                    if (retire_dmem_mask[0])
-                        $write("%02h", retire_dmem_rdata[ 7: 0]);
-                    else
-                        $write("--");
+                    // Only display write information for instructions that write.
+                    if (rd_waddr != 5'd0)
+                        $write(" w[%d]=%08h", rd_waddr, rd_wdata);
+                    // Only display memory information for load/store instructions.
+                    if (retire_dmem_ren) begin
+                        $write(" l[%08h,%04b]=", retire_dmem_addr, retire_dmem_mask);
+                        if (retire_dmem_mask[3])
+                            $write("%02h", retire_dmem_rdata[31:24]);
+                        else
+                            $write("--");
+                        if (retire_dmem_mask[2])
+                            $write("%02h", retire_dmem_rdata[23:16]);
+                        else
+                            $write("--");
+                        if (retire_dmem_mask[1])
+                            $write("%02h", retire_dmem_rdata[15: 8]);
+                        else
+                            $write("--");
+                        if (retire_dmem_mask[0])
+                            $write("%02h", retire_dmem_rdata[ 7: 0]);
+                        else
+                            $write("--");
+                    end
+                    if (retire_dmem_wen)
+                        $write(" s[%08h,%04b]=%08h", retire_dmem_addr, retire_dmem_mask, retire_dmem_wdata);
+                    // Display trap information if a trap occurred.
+                    if (trap)
+                        $write(" TRAP");
+                    $display();
                 end
-                if (retire_dmem_wen)
-                    $write(" s[%08h,%04b]=%08h", retire_dmem_addr, retire_dmem_mask, retire_dmem_wdata);
-                // Display trap information if a trap occurred.
-                if (trap)
-                    $write(" TRAP");
-                $display();
 
                 if (halt)
                     run = 0;
             end
 
-            if (cycles > 40000) begin
-                $display("Program did not halt after 40000 cycles, aborting.");
+            if (cycles > 150000) begin
+                $display("Program did not halt after 150000 cycles, aborting.");
                 run = 0;
             end
         end
@@ -196,7 +201,7 @@ module hart_tb #(
 
     integer watchdog;
     initial begin
-        for (watchdog = 0; watchdog < 40000; watchdog = watchdog + 1) begin
+        for (watchdog = 0; watchdog < 150000; watchdog = watchdog + 1) begin
             @(posedge clk);
         end
 
