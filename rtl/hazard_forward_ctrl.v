@@ -81,7 +81,7 @@ module hazard_forward_ctrl(
     // output wire mismatch_rs21,
     // output wire mismatch_rs22
     );
-
+wire mem_ex_forwarding;
 wire uses_rs1;
 wire uses_rs2;
 wire ex_uses_rs1;
