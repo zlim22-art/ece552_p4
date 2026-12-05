@@ -8,37 +8,47 @@ module victim_cache #(
     parameter integer WORDS      = 4,
     parameter integer WORD_W     = 2
 )(
-    input  wire                i_clk,
-    input  wire                i_rst,
+    input  wire              i_clk,
+    input  wire              i_rst,
 
-    input  wire                i_lookup_en,
-    input  wire [        31:0] i_req_addr,
-    input  wire [WORD_W-1:0]   i_word_sel,
-    output wire                o_hit,
-    output wire                o_hit_way,
-    output wire [        31:0] o_rdata,
-    output wire [        31:0] o_word0,
-    output wire [        31:0] o_word1,
-    output wire [        31:0] o_word2,
-    output wire [        31:0] o_word3,
+    input  wire              i_lookup_en,
+    input  wire [31:0]       i_req_addr,
+    input  wire [WORD_W-1:0] i_word_sel,
+    output reg               o_hit,
+    output reg               o_hit_way,
+    output reg               o_hit_dirty,
+    output reg  [31:0]       o_rdata,
+    output reg  [127:0]      o_words,
 
-    input  wire                i_evict_en,
-    input  wire [        31:0] i_evict_addr,
-    input  wire [        31:0] i_evict_word0,
-    input  wire [        31:0] i_evict_word1,
-    input  wire [        31:0] i_evict_word2,
-    input  wire [        31:0] i_evict_word3
+    output reg  [127:0]      o_will_evict_vector,
+    output reg  [31:0]       o_will_evict_addr,
+    output reg               o_will_evict_dirty,
+
+    input  wire              i_evict_en,
+    input  wire              i_evict_dirty,
+    input  wire [31:0]       i_evict_addr,
+    input  wire [127:0]      i_evict_vector
 );
 
-    localparam S = 2;             // 2-bit set index -> 4 sets
-    localparam T = 32 - 4 - S;    // 26-bit tag (32 total - 4 offset - 2 set)
+    localparam S = 2;
+    localparam T = 32 - 4 - S;
 
-    reg [    31:0] datas0 [SETS-1:0][WORDS-1:0];
-    reg [    31:0] datas1 [SETS-1:0][WORDS-1:0];
-    reg [ TAG_W-1:0] tags0  [SETS-1:0];
-    reg [ TAG_W-1:0] tags1  [SETS-1:0];
-    reg [       1:0] valid  [SETS-1:0];
-    reg              nru    [SETS-1:0];
+    localparam [3:0] CASE_HIT_WAY0   = 4'b1011;
+    localparam [3:0] CASE_HIT_WAY1   = 4'b0111;
+    localparam [3:0] CASE_EVICT_ONLY = 4'b0001;
+    localparam       CASE_EVICT_WAY1 = 1'b1;
+    localparam       CASE_EVICT_WAY0 = 1'b0;
+
+    reg [    31:0] datas0     [SETS-1:0][WORDS-1:0];
+    reg [    31:0] datas1     [SETS-1:0][WORDS-1:0];
+    reg [ TAG_W-1:0] tags0      [SETS-1:0];
+    reg [ TAG_W-1:0] tags1      [SETS-1:0];
+    reg [       1:0] valid      [SETS-1:0];
+    reg [       1:0] dirty      [SETS-1:0];
+    reg              nru        [SETS-1:0];
+    reg [       1:0] next_valid [SETS-1:0];
+    reg [       1:0] next_dirty [SETS-1:0];
+    reg              next_nru   [SETS-1:0];
 
     wire [T - 1:0] tag_in    = i_req_addr[31:6];
     wire [S - 1:0] set_in    = i_req_addr[5:4];
@@ -46,96 +56,129 @@ module victim_cache #(
 
     wire [T - 1:0] evict_tag_in = i_evict_addr[31:6];
     wire [S - 1:0] evict_set_in = i_evict_addr[5:4];
+    wire evict_way = nru[evict_set_in];
 
-    wire hit_way_0 = i_lookup_en && valid[set_in][0] && (tags0[set_in] == tag_in);
-    wire hit_way_1 = i_lookup_en && valid[set_in][1] && (tags1[set_in] == tag_in);
-    wire hit       = hit_way_0 || hit_way_1;
+    wire way0_hit = valid[set_in][0] && (tags0[set_in] == tag_in);
+    wire way1_hit = valid[set_in][1] && (tags1[set_in] == tag_in);
 
-    assign o_hit     = hit;
-    assign o_hit_way = hit_way_1;
-    assign o_rdata   = hit_way_0 ? datas0[set_in][i_word_sel] :
-                       hit_way_1 ? datas1[set_in][i_word_sel] : 32'b0;
+    wire [127:0] way0_line = {datas0[set_in][3],datas0[set_in][2],datas0[set_in][1],datas0[set_in][0]};
+    wire [127:0] way1_line = {datas1[set_in][3],datas1[set_in][2],datas1[set_in][1],datas1[set_in][0]};
 
-    assign o_word0   = hit_way_0 ? datas0[set_in][0] :
-                       hit_way_1 ? datas1[set_in][0] : 32'b0;
-    assign o_word1   = hit_way_0 ? datas0[set_in][1] :
-                       hit_way_1 ? datas1[set_in][1] : 32'b0;
-    assign o_word2   = hit_way_0 ? datas0[set_in][2] :
-                       hit_way_1 ? datas1[set_in][2] : 32'b0;
-    assign o_word3   = hit_way_0 ? datas0[set_in][3] :
-                       hit_way_1 ? datas1[set_in][3] : 32'b0;
+    wire [127:0] evict_way0_line = {datas0[evict_set_in][3],datas0[evict_set_in][2],datas0[evict_set_in][1],datas0[evict_set_in][0]};
+    wire [127:0] evict_way1_line = {datas1[evict_set_in][3],datas1[evict_set_in][2],datas1[evict_set_in][1],datas1[evict_set_in][0]};
 
-    reg               write_enable_to_cache;
-    reg               update_nru_only;
-    reg [SET_W-1:0]   target_set;
-    reg [TAG_W-1:0]   next_tag_0, next_tag_1;
-    reg [      1:0]   next_valid;
-    reg               next_nru;
+    integer k;
 
-    wire replace_way = !valid[target_set][0] ? 1'b0 :
-                       !valid[target_set][1] ? 1'b1 : nru[target_set];
-
-    wire [31:0] evict_words [WORDS-1:0];
-    assign evict_words[0] = i_evict_word0;
-    assign evict_words[1] = i_evict_word1;
-    assign evict_words[2] = i_evict_word2;
-    assign evict_words[3] = i_evict_word3;
-
-    genvar g_idx;
-    genvar w_inx;
+    genvar g;
     generate
-        for (g_idx = 0; g_idx < SETS; g_idx = g_idx + 1) begin : gen_v_set
-            for (w_inx = 0; w_inx < WORDS; w_inx = w_inx + 1) begin : gen_v_word
-                always @(posedge i_clk) begin
-                    if (i_rst) begin
-                        datas0[g_idx][w_inx] <= 32'b0;
-                        datas1[g_idx][w_inx] <= 32'b0;
-                    end else if (write_enable_to_cache && (g_idx == target_set)) begin
-                        if (replace_way == 1'b0) begin
-                            datas0[g_idx][w_inx] <= evict_words[w_inx];
-                        end else begin
-                            datas1[g_idx][w_inx] <= evict_words[w_inx];
-                        end
-                    end
-                end
-            end
-
+        for (g = 0; g < SETS; g = g + 1) begin : gen_set_state
             always @(posedge i_clk) begin
                 if (i_rst) begin
-                    valid[g_idx] <= 2'b00;
-                    nru[g_idx]   <= 1'b0;
-                    tags0[g_idx] <= {TAG_W{1'b0}};
-                    tags1[g_idx] <= {TAG_W{1'b0}};
-                end else if (write_enable_to_cache && (g_idx == target_set)) begin
-                    tags0[g_idx] <= next_tag_0;
-                    tags1[g_idx] <= next_tag_1;
-                    valid[g_idx] <= next_valid;
-                    nru[g_idx]   <= next_nru;
-                end else if (update_nru_only && (g_idx == target_set)) begin
-                    nru[g_idx]   <= next_nru;
+                    valid[g] <= 2'b00;
+                    dirty[g] <= 2'b00;
+                    nru[g]   <= 1'b0;
+                end else begin
+                    valid[g] <= next_valid[g];
+                    dirty[g] <= next_dirty[g];
+                    nru[g]   <= next_nru[g];
                 end
             end
         end
     endgenerate
 
+    always @(posedge i_clk) begin
+        if (!i_rst && i_evict_en && ~i_lookup_en) begin
+            if (evict_way == CASE_EVICT_WAY1) begin
+                datas1[evict_set_in][0] <= i_evict_vector[31:0];
+                datas1[evict_set_in][1] <= i_evict_vector[63:32];
+                datas1[evict_set_in][2] <= i_evict_vector[95:64];
+                datas1[evict_set_in][3] <= i_evict_vector[127:96];
+                tags1[evict_set_in]     <= evict_tag_in;
+            end else begin
+                datas0[evict_set_in][0] <= i_evict_vector[31:0];
+                datas0[evict_set_in][1] <= i_evict_vector[63:32];
+                datas0[evict_set_in][2] <= i_evict_vector[95:64];
+                datas0[evict_set_in][3] <= i_evict_vector[127:96];
+                tags0[evict_set_in]     <= evict_tag_in;
+            end
+        end
+    end
+
     always @(*) begin
-        write_enable_to_cache = i_evict_en ? 1'b1 : 1'b0;
-        update_nru_only       = (!i_evict_en && i_lookup_en && (hit_way_0 || hit_way_1)) ? 1'b1 : 1'b0;
-        target_set            = i_evict_en ? evict_set_in : set_in;
-
-        next_tag_0  = (i_evict_en && (replace_way == 1'b0)) ? evict_tag_in : tags0[target_set];
-        next_tag_1  = (i_evict_en && (replace_way == 1'b1)) ? evict_tag_in : tags1[target_set];
-
-        next_valid  = i_evict_en ? ((replace_way == 1'b0) ? {valid[target_set][1], 1'b1}
-                                                           : {1'b1, valid[target_set][0]})
-                                 : valid[target_set];
-
-        next_nru    = i_evict_en ? ((replace_way == 1'b0) ? 1'b1 : 1'b0)
-                                 : (i_lookup_en && hit_way_0) ? 1'b1
-                                 : (i_lookup_en && hit_way_1) ? 1'b0
-                                 : nru[target_set];
+        o_hit               = 1'b0;
+        o_hit_way           = 1'b0;
+        o_hit_dirty         = 1'b0;
+        o_rdata             = 32'd0;
+        o_words             = 128'd0;
+        o_will_evict_vector = 128'd0;
+        o_will_evict_addr   = 32'd0;
+        o_will_evict_dirty  = 1'b0;
+        for (k = 0; k < SETS; k = k + 1) begin
+            next_valid[k] = valid[k];
+            next_dirty[k] = dirty[k];
+            next_nru[k]   = nru[k];
+        end
+        case ({way0_hit, way1_hit, i_lookup_en, ~i_evict_en})
+            CASE_HIT_WAY0: begin
+                o_hit            = 1'b1;
+                o_hit_way        = 1'b0;
+                o_hit_dirty      = dirty[set_in][0];
+                o_words          = way0_line;
+                next_nru[set_in] = 1'b1;
+                case (i_word_sel)
+                    2'd0:    o_rdata = way0_line[31:0];
+                    2'd1:    o_rdata = way0_line[63:32];
+                    2'd2:    o_rdata = way0_line[95:64];
+                    2'd3:    o_rdata = way0_line[127:96];
+                    default: o_rdata = 32'd0;
+                endcase
+            end
+            CASE_HIT_WAY1: begin
+                o_hit            = 1'b1;
+                o_hit_way        = 1'b1;
+                o_hit_dirty      = dirty[set_in][1];
+                o_words          = way1_line;
+                next_nru[set_in] = 1'b0;
+                case (i_word_sel)
+                    2'd0:    o_rdata = way1_line[31:0];
+                    2'd1:    o_rdata = way1_line[63:32];
+                    2'd2:    o_rdata = way1_line[95:64];
+                    2'd3:    o_rdata = way1_line[127:96];
+                    default: o_rdata = 32'd0;
+                endcase
+            end
+            CASE_EVICT_ONLY: begin
+                case (evict_way)
+                    CASE_EVICT_WAY1: begin
+                        o_will_evict_vector         = evict_way1_line;
+                        o_will_evict_addr           = {tags1[evict_set_in], evict_set_in, 4'b0000};
+                        o_will_evict_dirty          = valid[evict_set_in][1] && dirty[evict_set_in][1];
+                        next_valid[evict_set_in][1] = 1'b1;
+                        next_dirty[evict_set_in][1] = i_evict_dirty;
+                        next_nru[evict_set_in]      = 1'b0;
+                    end
+                    CASE_EVICT_WAY0: begin
+                        o_will_evict_vector         = evict_way0_line;
+                        o_will_evict_addr           = {tags0[evict_set_in], evict_set_in, 4'b0000};
+                        o_will_evict_dirty          = valid[evict_set_in][0] && dirty[evict_set_in][0];
+                        next_valid[evict_set_in][0] = 1'b1;
+                        next_dirty[evict_set_in][0] = i_evict_dirty;
+                        next_nru[evict_set_in]      = 1'b1;
+                    end
+                    default: begin
+                        next_valid[evict_set_in] = valid[evict_set_in];
+                        next_dirty[evict_set_in] = dirty[evict_set_in];
+                        next_nru[evict_set_in]   = nru[evict_set_in];
+                    end
+                endcase
+            end
+            default: begin
+                o_hit     = 1'b0;
+                o_hit_way = 1'b0;
+                o_rdata   = 32'd0;
+                o_words   = 128'd0;
+            end
+        endcase
     end
 
 endmodule
-
-`default_nettype wire
