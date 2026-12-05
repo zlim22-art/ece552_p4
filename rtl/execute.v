@@ -21,9 +21,7 @@ module execute(
     output wire alu_n,
     output wire alu_z,
     output wire alu_v,
-    output wire alu_c,
-    output wire [31:0] nxt_pc,
-    output wire ex_redirect
+    output wire alu_c
 );
 
     wire [31:0] alu_op1;
@@ -47,24 +45,6 @@ module execute(
         .o_z(alu_z),
         .o_v(alu_v),
         .o_c(alu_c)
-    );
-    // controlling next pc based on instruction type and alu flags
-    pc_cntrl pc_cntrl_i (
-        .functionselect(funct3),
-        .jmp_flag(is_jal),
-        .jalr_flag(is_jalr),
-        .branchStatus(is_branch),
-        .ebreak_flag(is_ebreak),
-        .z(alu_z),
-        .n(alu_n),
-        .v(alu_v),
-        .c(alu_c),
-        .pc_curr(pc),
-        .imm_j(imm),
-        .imm_b(imm),
-        .alu_rslt(alu_result),
-        .pc_nxt(nxt_pc),
-        .redirect(ex_redirect)
     );
     // getting alu ops and asserting alusrc based on whether we use rs2 or imm
     assign alu_op1 = is_auipc ? pc : rs1_data;

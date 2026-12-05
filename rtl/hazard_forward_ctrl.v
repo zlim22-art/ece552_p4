@@ -46,7 +46,8 @@ module hazard_forward_ctrl(
     input wire mem_is_store,
 
     input wire ebreak_triggered,
-    input wire ex_redirect,
+    input wire id_redirect,
+    input wire id_control_wait,
 
     // mem is waiting for data to load or store
     input wire mem_wait,
@@ -237,19 +238,19 @@ assign instructions_after_load = valid_id && valid_ex && ex_inst_vector[8] &&
 // Ex-ex forwarding
 wire arith_arith_ex_ex_forwarding = RAW_hazzard_id_ex && (ex_inst_vector[10] || ex_inst_vector[9]) && (mem_inst_vector[10] || mem_inst_vector[9]);
 
-assign mem_hazard= instructions_after_load;
-assign pc_hazzard = valid_ex && ex_redirect;
+assign mem_hazard= instructions_after_load || id_control_wait;
+assign pc_hazzard = valid_id && id_redirect;
 
-// Stall IF/ID and freeze PC on Load-Use hazard 
+// stall IF/ID and freeze PC on Load-Use hazard 
 assign freeze_pc    = mem_hazard;
 assign stall_if_id  = mem_hazard || mem_wait;
 assign stall_id_ex  = mem_wait;
 assign stall_ex_mem = mem_wait;
 assign stall_mem_wb = 1'b0;
 
-// Flush ID/EX when stalling  or on correcting a mispredicted branch or jump
+// flush ID/EX when stalling  or on correcting a mispredicted branch or jump
 assign clear_if_id  = pc_hazzard;
-assign clear_id_ex = !mem_wait && (pc_hazzard || mem_hazard);
+assign clear_id_ex = !mem_wait && mem_hazard;
 assign clear_ex_mem = 1'b0;
 assign clear_mem_wb = 1'b0;
 

@@ -240,8 +240,9 @@ module hart #(
     wire ex_valid;
     wire ex_is_ebreak;
     wire ex_invalid_instruction;
-    wire ex_redirect_raw;
-    wire ex_redirect;
+    wire id_redirect_raw;
+    wire [31:0] id_next_pc;
+    wire id_redirect;
     wire [10:0] ex_inst_vector;
 
     // memory 
@@ -332,6 +333,14 @@ module hart #(
     wire [31:0] icache_addr, dcache_rdata;
     wire mem_wait;
 
+    // pc control to decode signals
+    wire id_control;
+    wire id_control_wait;
+    wire id_ex_match1, id_ex_match2;
+    wire id_mem_match1, id_mem_match2;
+    wire [31:0] id_mem_value;
+    wire [31:0] id_pc_rs1, id_pc_rs2;
+
     // first we fetch
     fetch #(
         .RESET_ADDR(RESET_ADDR)
@@ -339,8 +348,8 @@ module hart #(
         .clk(i_clk),
         .rst_n(~i_rst),
         .stall(!fetch_accepted),
-        .redirect(ex_redirect),
-        .next_pc(ex_next_pc),
+        .redirect(id_redirect),
+        .next_pc(id_next_pc),
         .current_pc(pc),
         .pc_plus4(pc_plus4)
     );
@@ -364,13 +373,13 @@ module hart #(
         !inst_pending &&
         !ifid_buffer_full && 
         !clear_if_id && 
-        !ex_redirect;
+        !id_redirect;
 
     assign if_valid = !i_rst && 
         !icache_busy &&
         (icache_req || inst_pending) && 
         !discard_pending && 
-        !ex_redirect;
+        !id_redirect;
 
     assign fetch_accepted = if_valid && 
         !ifid_buffer_full && 
@@ -389,7 +398,7 @@ module hart #(
             if (inst_pending && !icache_busy) begin
                 inst_pending <= 1'b0;
                 discard_pending <= 1'b0;
-            end else if (inst_pending && ex_redirect) begin
+            end else if (inst_pending && id_redirect) begin
                 discard_pending <= 1'b1;
             end
         end
@@ -414,12 +423,36 @@ module hart #(
         .buffer_full(ifid_buffer_full)
     );
 
-    // after first pipe, we decode to find out what the instruction is
+    // mem to id forwarding, wb to decode forwarding, and stall if value needed is in execute
+    assign id_control = id_valid && (is_branch || is_jalr);
 
+    assign id_ex_match1 = ex_regwrite && (ex_rd_addr == id_rs1_addr);
+    assign id_ex_match2 = ex_regwrite && (ex_rd_addr == id_rs2_addr);
+    assign id_control_wait = id_control && (id_ex_match1 || (is_branch && id_ex_match2));
+
+    assign id_mem_match1 = mem_regwrite && (mem_rd_addr == id_rs1_addr);
+    assign id_mem_match2 = mem_regwrite && (mem_rd_addr == id_rs2_addr);
+
+    assign id_mem_value = mem_is_load ? load_data : forwarded_data;
+
+    assign id_pc_rs1 = id_mem_match1 ? id_mem_value :
+        (wb_regwrite && wb_rd_addr == id_rs1_addr) ? wb_rd_data : rs1_data;
+
+    assign id_pc_rs2 = id_mem_match2 ? id_mem_value :
+        (wb_regwrite && wb_rd_addr == id_rs2_addr) ? wb_rd_data : rs2_data;
+
+    assign id_redirect = id_valid && id_redirect_raw && !stall_if_id;
+
+    // after first pipe, we decode to find out what the instruction is
     decode decode_inst (
         .clk(i_clk),
         .rst_n(~i_rst),
         .instruction(id_inst),
+        .pc_curr(id_pc),
+        .pc_rs1_data(id_pc_rs1),
+        .pc_rs2_data(id_pc_rs2),
+        .pc_nxt(id_next_pc),
+        .redirect(id_redirect_raw),
         .write_dad_addrs(wb_rd_addr),
         .wb_load_rslt(wb_rd_data),
         .wb_write_enable(wb_regwrite),
@@ -447,6 +480,7 @@ module hart #(
         .rd_addr(id_rd_addr),
         .inst_vector(id_inst_vector)
     );
+
     // after decoding, we enter decode pipe where stalling or flushing can occur
     id_ex_pipeline id_ex_inst (
         .id_inst_vector(id_inst_vector),
@@ -454,11 +488,12 @@ module hart #(
         .rst_n(~i_rst),
         
         .id_pc(id_pc),
+        .id_next_pc(id_next_pc),
         .id_inst(id_inst),
         .id_valid(id_valid),
         .imm(imm),
-        .rs1_data(rs1_data),
-        .rs2_data(rs2_data),
+        .rs1_data((is_branch || is_jalr) ? id_pc_rs1 : rs1_data),
+        .rs2_data(is_branch ? id_pc_rs2 : rs2_data),
         .rs1_addr(id_rs1_addr),
         .rs2_addr(id_rs2_addr),
         .rd_addr(id_rd_addr),
@@ -480,6 +515,7 @@ module hart #(
         .invalid_instruction(invalid_instruction),
 
         .ex_pc(ex_pc),
+        .ex_next_pc(ex_next_pc),
         .ex_inst(ex_inst),
         .ex_imm(ex_imm),
         .ex_rs1_data(ex_rs1_data),
@@ -533,12 +569,8 @@ module hart #(
         .alu_n(alu_n),
         .alu_z(alu_z),
         .alu_v(alu_v),
-        .alu_c(alu_c),
-        .nxt_pc(ex_next_pc),
-        .ex_redirect(ex_redirect_raw)
+        .alu_c(alu_c)
     );
-
-    assign ex_redirect = ex_valid && ex_redirect_raw && !mem_wait;
 
     assign ex_regwrite =
         ex_valid &&
@@ -794,7 +826,8 @@ module hart #(
         .ex_is_store(ex_is_store),
         .id_ex_flgs(ex_flag),
         .ex_rd_addr(ex_rd_addr),
-        .ex_redirect(ex_redirect),
+        .id_redirect(id_redirect),
+        .id_control_wait(id_control_wait),
 
         // from mem stage
         .mem_rs1_addr(mem_rs1_addr),

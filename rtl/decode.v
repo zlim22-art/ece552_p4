@@ -2,6 +2,11 @@ module decode (
     input wire clk,
     input wire rst_n,
     input wire [31:0] instruction,
+    input wire [31:0] pc_curr,
+    input wire [31:0] pc_rs1_data,
+    input wire [31:0] pc_rs2_data,
+    output wire [31:0] pc_nxt,
+    output wire redirect,
     input wire [4:0]  write_dad_addrs,     // Write-back destination register address
     input wire [31:0] wb_load_rslt,        // Write-back data
     input wire wb_write_enable,     // Register write enable
@@ -94,5 +99,22 @@ module decode (
         is_ebreak,           // [1]
         invalid_instruction  // [0]
     };
+
+    // Resolve control flow using forwarded Decode operands.
+    pc_cntrl pc_cntrl_id (
+        .functionselect(instruction[14:12]), 
+        .jmp_flag(is_jal),
+        .jalr_flag(is_jalr), 
+        .branchStatus(is_branch), 
+        .ebreak_flag(is_ebreak),
+        .rs1_data(pc_rs1_data), 
+        .rs2_data(pc_rs2_data),
+        .pc_curr(pc_curr), 
+        .imm_j(imm), 
+        .imm_b(imm), 
+        .imm_i(imm),
+        .pc_nxt(pc_nxt), 
+        .redirect(redirect)
+    );
 
 endmodule
