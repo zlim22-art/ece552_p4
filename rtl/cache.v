@@ -241,7 +241,7 @@ module cache (
             resp_cnt <= (state == LOAD_CACHE) ? (resp_inc ? (resp_cnt + 2'b01)  : resp_cnt) : 2'b00;
         end
     end
-
+wire write_hit_ok = send_direct || latch_hold;
     always @(*) begin
         next_state            = state;
         req_inc               = 1'b0;
@@ -277,12 +277,11 @@ module cache (
                     end
 
                     REQ_WRITE_HIT: begin
-                        // CHnage cache imiediealty otherwise  utlize the 1 slot hod
                         mem_wen_r             = send_direct;
                         mem_addr_r            = send_direct ? i_req_addr  : 32'b0;
                         mem_wdata_r           = send_direct ? masked_data : 32'b0;
-                        busy_r                = 1'b0;
-                        write_enable_to_cache = 1'b1;
+                        busy_r                = !write_hit_ok;
+                        write_enable_to_cache = write_hit_ok;
                         next_state            = IDLE;
                         next_data_0 = hit_way_0  ? masked_data : datas0[set_in][offset_in];
                         next_data_1 = !hit_way_0 ? masked_data : datas1[set_in][offset_in];
