@@ -1,6 +1,5 @@
 `default_nettype none
 
-
 module cache (
     // Global clock.
     input  wire        i_clk,
@@ -84,6 +83,7 @@ module cache (
     localparam T = 32 - O - S;
     localparam D = (1 << O) >> 2;
 
+
     wire [T - 1:0] tag_in    = i_req_addr[31:8];
     wire [S - 1:0] set_in    = i_req_addr[7:4];
     wire [    1:0] offset_in = i_req_addr[3:2];
@@ -118,14 +118,11 @@ module cache (
 
     reg [2:0] state, next_state;
     reg [2:0] req_cnt;      // 3'b000..3'b100: counts read requests issued to memory
-    reg [1:0] resp_cnt;
+    reg [1:0] resp_cnt;     
     reg [1:0] wb_cnt;       // 2'b00..2'b11: counts dirty words flushed in STORE_WORD
     reg       req_is_write;
     reg [1:0] miss_way;
     reg       write_back_time;
-
-    reg [127:0] wb_line_r;
-    reg [ 31:0] wb_base_addr_r;
 
     wire hit_way_0 = valid[set_in][0] && (tags0[set_in] == tag_in);
     wire hit_way_1 = valid[set_in][1] && (tags1[set_in] == tag_in);
@@ -174,12 +171,16 @@ module cache (
     };
 
     // Victim tag & data word for dirty write-back in STORE_WORD
-    wire [31:0] miss_addr = {wb_base_addr_r[31:4], wb_cnt, 2'b00};
+    wire [T - 1:0] miss_tag  = (miss_way == 2'b00) ? tags0[set_in] :
+                               (miss_way == 2'b01) ? tags1[set_in] :
+                               (miss_way == 2'b10) ? tags2[set_in] : tags3[set_in];
 
-    wire [31:0] miss_data = (wb_cnt == 2'b00) ? wb_line_r[31:0]   :
-                            (wb_cnt == 2'b01) ? wb_line_r[63:32]  :
-                            (wb_cnt == 2'b10) ? wb_line_r[95:64]  :
-                                                wb_line_r[127:96];
+    wire [31:0] miss_addr = {miss_tag, set_in, wb_cnt, 2'b00};
+
+    wire [31:0] miss_data = (miss_way == 2'b00) ? datas0[set_in][wb_cnt] :
+                            (miss_way == 2'b01) ? datas1[set_in][wb_cnt] :
+                            (miss_way == 2'b10) ? datas2[set_in][wb_cnt] :
+                                                  datas3[set_in][wb_cnt];
 
     reg           req_inc;
     reg           resp_inc;
@@ -187,15 +188,10 @@ module cache (
     reg           assert_write_back;
     reg           clear_write_back;
     reg           write_enable_to_cache;
-    reg           write_full_line;
     reg           push_level_only;
     reg [    1:0] target_word;
 
-    reg           v_lookup_en_r;
-    reg           v_evict_en_r;
-
     reg [   31:0] next_data_0, next_data_1, next_data_2, next_data_3;
-    reg [  127:0] next_line_0, next_line_1, next_line_2, next_line_3;
     reg [T - 1:0] next_tag_0,  next_tag_1,  next_tag_2,  next_tag_3;
     reg [    3:0] next_valid;
     reg [    3:0] next_dirty;
@@ -215,95 +211,27 @@ module cache (
     assign o_busy      = !i_rst && busy_r;
     assign o_res_rdata = res_rdata_r;
 
-    wire         v_hit;
-    wire         v_way;
-    wire         v_hit_dirty;
-    wire [31:0]  v_rdata;
-    wire [127:0] v_words;
-    wire [127:0] v_will_evict_vector;
-    wire [31:0]  v_will_evict_addr;
-    wire         v_will_evict_dirty;
-
-    wire         v_evict_dirty  = pop_dirty;
-    wire [T-1:0] v_evict_tag    = (pop_way == 2'b00) ? tags0[set_in] :
-                                  (pop_way == 2'b01) ? tags1[set_in] :
-                                  (pop_way == 2'b10) ? tags2[set_in] : tags3[set_in];
-    wire [31:0]  v_evict_addr   = {v_evict_tag, set_in, 4'b0000};
-    wire [127:0] v_evict_vector = (pop_way == 2'b00) ? {datas0[set_in][3], datas0[set_in][2], datas0[set_in][1], datas0[set_in][0]} :
-                                  (pop_way == 2'b01) ? {datas1[set_in][3], datas1[set_in][2], datas1[set_in][1], datas1[set_in][0]} :
-                                  (pop_way == 2'b10) ? {datas2[set_in][3], datas2[set_in][2], datas2[set_in][1], datas2[set_in][0]} :
-                                                       {datas3[set_in][3], datas3[set_in][2], datas3[set_in][1], datas3[set_in][0]};
-
-    victim_cache #(
-        .SETS       (4),
-        .SET_W      (2),
-        .TAG_W      (26),
-        .FULL_TAG_W (28),
-        .WORDS      (4),
-        .WORD_W     (2)
-    ) u_victim_cache (
-        .i_clk               (i_clk),
-        .i_rst               (i_rst),
-        .i_lookup_en         (v_lookup_en_r),
-        .i_req_addr          (i_req_addr),
-        .i_word_sel          (offset_in),
-        .o_hit               (v_hit),
-        .o_hit_way           (v_way),
-        .o_hit_dirty         (v_hit_dirty),
-        .o_rdata             (v_rdata),
-        .o_words             (v_words),
-        .o_will_evict_vector (v_will_evict_vector),
-        .o_will_evict_addr   (v_will_evict_addr),
-        .o_will_evict_dirty  (v_will_evict_dirty),
-        .i_evict_en          (v_evict_en_r),
-        .i_evict_dirty       (v_evict_dirty),
-        .i_evict_addr        (v_evict_addr),
-        .i_evict_vector      (v_evict_vector)
-    );
-
-    always @(posedge i_clk) begin
+   always @(posedge i_clk) begin
         if (write_enable_to_cache) begin
-            if (write_full_line) begin
-                datas0[set_in][0] <= next_line_0[31:0];
-                datas0[set_in][1] <= next_line_0[63:32];
-                datas0[set_in][2] <= next_line_0[95:64];
-                datas0[set_in][3] <= next_line_0[127:96];
+            datas0[set_in][0] <= (target_word == 2'b00) ? next_data_0 : datas0[set_in][0];
+            datas0[set_in][1] <= (target_word == 2'b01) ? next_data_0 : datas0[set_in][1];
+            datas0[set_in][2] <= (target_word == 2'b10) ? next_data_0 : datas0[set_in][2];
+            datas0[set_in][3] <= (target_word == 2'b11) ? next_data_0 : datas0[set_in][3];
 
-                datas1[set_in][0] <= next_line_1[31:0];
-                datas1[set_in][1] <= next_line_1[63:32];
-                datas1[set_in][2] <= next_line_1[95:64];
-                datas1[set_in][3] <= next_line_1[127:96];
+            datas1[set_in][0] <= (target_word == 2'b00) ? next_data_1 : datas1[set_in][0];
+            datas1[set_in][1] <= (target_word == 2'b01) ? next_data_1 : datas1[set_in][1];
+            datas1[set_in][2] <= (target_word == 2'b10) ? next_data_1 : datas1[set_in][2];
+            datas1[set_in][3] <= (target_word == 2'b11) ? next_data_1 : datas1[set_in][3];
 
-                datas2[set_in][0] <= next_line_2[31:0];
-                datas2[set_in][1] <= next_line_2[63:32];
-                datas2[set_in][2] <= next_line_2[95:64];
-                datas2[set_in][3] <= next_line_2[127:96];
+            datas2[set_in][0] <= (target_word == 2'b00) ? next_data_2 : datas2[set_in][0];
+            datas2[set_in][1] <= (target_word == 2'b01) ? next_data_2 : datas2[set_in][1];
+            datas2[set_in][2] <= (target_word == 2'b10) ? next_data_2 : datas2[set_in][2];
+            datas2[set_in][3] <= (target_word == 2'b11) ? next_data_2 : datas2[set_in][3];
 
-                datas3[set_in][0] <= next_line_3[31:0];
-                datas3[set_in][1] <= next_line_3[63:32];
-                datas3[set_in][2] <= next_line_3[95:64];
-                datas3[set_in][3] <= next_line_3[127:96];
-            end else begin
-                datas0[set_in][0] <= (target_word == 2'b00) ? next_data_0 : datas0[set_in][0];
-                datas0[set_in][1] <= (target_word == 2'b01) ? next_data_0 : datas0[set_in][1];
-                datas0[set_in][2] <= (target_word == 2'b10) ? next_data_0 : datas0[set_in][2];
-                datas0[set_in][3] <= (target_word == 2'b11) ? next_data_0 : datas0[set_in][3];
-
-                datas1[set_in][0] <= (target_word == 2'b00) ? next_data_1 : datas1[set_in][0];
-                datas1[set_in][1] <= (target_word == 2'b01) ? next_data_1 : datas1[set_in][1];
-                datas1[set_in][2] <= (target_word == 2'b10) ? next_data_1 : datas1[set_in][2];
-                datas1[set_in][3] <= (target_word == 2'b11) ? next_data_1 : datas1[set_in][3];
-
-                datas2[set_in][0] <= (target_word == 2'b00) ? next_data_2 : datas2[set_in][0];
-                datas2[set_in][1] <= (target_word == 2'b01) ? next_data_2 : datas2[set_in][1];
-                datas2[set_in][2] <= (target_word == 2'b10) ? next_data_2 : datas2[set_in][2];
-                datas2[set_in][3] <= (target_word == 2'b11) ? next_data_2 : datas2[set_in][3];
-
-                datas3[set_in][0] <= (target_word == 2'b00) ? next_data_3 : datas3[set_in][0];
-                datas3[set_in][1] <= (target_word == 2'b01) ? next_data_3 : datas3[set_in][1];
-                datas3[set_in][2] <= (target_word == 2'b10) ? next_data_3 : datas3[set_in][2];
-                datas3[set_in][3] <= (target_word == 2'b11) ? next_data_3 : datas3[set_in][3];
-            end
+            datas3[set_in][0] <= (target_word == 2'b00) ? next_data_3 : datas3[set_in][0];
+            datas3[set_in][1] <= (target_word == 2'b01) ? next_data_3 : datas3[set_in][1];
+            datas3[set_in][2] <= (target_word == 2'b10) ? next_data_3 : datas3[set_in][2];
+            datas3[set_in][3] <= (target_word == 2'b11) ? next_data_3 : datas3[set_in][3];
         end
     end
 
@@ -352,15 +280,11 @@ module cache (
             req_is_write    <= 1'b0;
             miss_way        <= 2'b00;
             write_back_time <= 1'b0;
-            wb_line_r       <= 128'b0;
-            wb_base_addr_r  <= 32'b0;
         end else begin
             state <= next_state;
 
             if (assert_write_back) begin
                 write_back_time <= 1'b1;
-                wb_line_r       <= v_will_evict_vector;
-                wb_base_addr_r  <= v_will_evict_addr;
             end else if (clear_write_back) begin
                 write_back_time <= 1'b0;
             end
@@ -376,9 +300,6 @@ module cache (
         end
     end
 
-    reg [127:0] promoted_line;
-    reg         promoted_dirty;
-
     always @(*) begin
         next_state            = state;
         req_inc               = 1'b0;
@@ -387,25 +308,14 @@ module cache (
         assert_write_back     = 1'b0;
         clear_write_back      = 1'b0;
         write_enable_to_cache = 1'b0;
-        write_full_line       = 1'b0;
         push_level_only       = 1'b0;
-        v_lookup_en_r         = 1'b0;
-        v_evict_en_r          = 1'b0;
 
         target_word = (state == LOAD_CACHE) ? resp_cnt : offset_in;
 
-        next_data_0 = datas0[set_in][target_word];
-        next_data_1 = datas1[set_in][target_word];
-        next_data_2 = datas2[set_in][target_word];
-        next_data_3 = datas3[set_in][target_word];
-
-        next_line_0 = {datas0[set_in][3], datas0[set_in][2], datas0[set_in][1], datas0[set_in][0]};
-        next_line_1 = {datas1[set_in][3], datas1[set_in][2], datas1[set_in][1], datas1[set_in][0]};
-        next_line_2 = {datas2[set_in][3], datas2[set_in][2], datas2[set_in][1], datas2[set_in][0]};
-        next_line_3 = {datas3[set_in][3], datas3[set_in][2], datas3[set_in][1], datas3[set_in][0]};
-
-        promoted_line  = v_words;
-        promoted_dirty = v_hit_dirty;
+        next_data_0    = datas0[set_in][target_word];
+        next_data_1    = datas1[set_in][target_word];
+        next_data_2    = datas2[set_in][target_word];
+        next_data_3    = datas3[set_in][target_word];
 
         next_tag_0     = tags0[set_in];
         next_tag_1     = tags1[set_in];
@@ -469,74 +379,9 @@ module cache (
                     end
 
                     REQ_READ_MISS, REQ_WRITE_MISS: begin
-                        v_lookup_en_r = 1'b1;
-
-                        case (v_hit) 
-                            1'b1: begin 
-                            busy_r                = 1'b0;
-                            write_enable_to_cache = 1'b1;
-                            write_full_line       = 1'b1;
-                            promoted_line         = v_words;
-                            case (i_req_wen)
-                                1'b1: begin
-                                    case (offset_in)
-                                        2'b00: promoted_line[31:0]   = masked_data;
-                                        2'b01: promoted_line[63:32]  = masked_data;
-                                        2'b10: promoted_line[95:64]  = masked_data;
-                                        2'b11: promoted_line[127:96] = masked_data;
-                                        default: begin 
-
-                                        end
-                                    endcase
-                                end
-                                default: begin
-                                end
-                            endcase
-                            promoted_dirty = i_req_wen ? 1'b1 : v_hit_dirty;
-
-                            next_line_0 = (pop_way == 2'b00) ? promoted_line : next_line_0;
-                            next_line_1 = (pop_way == 2'b01) ? promoted_line : next_line_1;
-                            next_line_2 = (pop_way == 2'b10) ? promoted_line : next_line_2;
-                            next_line_3 = (pop_way == 2'b11) ? promoted_line : next_line_3;
-
-                            next_tag_0  = (pop_way == 2'b00) ? tag_in : tags0[set_in];
-                            next_tag_1  = (pop_way == 2'b01) ? tag_in : tags1[set_in];
-                            next_tag_2  = (pop_way == 2'b10) ? tag_in : tags2[set_in];
-                            next_tag_3  = (pop_way == 2'b11) ? tag_in : tags3[set_in];
-
-                            next_valid[0] = (pop_way == 2'b00) ? 1'b1 : valid[set_in][0];
-                            next_valid[1] = (pop_way == 2'b01) ? 1'b1 : valid[set_in][1];
-                            next_valid[2] = (pop_way == 2'b10) ? 1'b1 : valid[set_in][2];
-                            next_valid[3] = (pop_way == 2'b11) ? 1'b1 : valid[set_in][3];
-
-                            next_dirty[0] = (pop_way == 2'b00) ? promoted_dirty : dirty[set_in][0];
-                            next_dirty[1] = (pop_way == 2'b01) ? promoted_dirty : dirty[set_in][1];
-                            next_dirty[2] = (pop_way == 2'b10) ? promoted_dirty : dirty[set_in][2];
-                            next_dirty[3] = (pop_way == 2'b11) ? promoted_dirty : dirty[set_in][3];
-
-                            next_level_0   = (pop_way == 2'b00)             ? 2'b00 :
-                                             (level0[set_in] < push_level)    ? (level0[set_in] + 2'b01)    : level0[set_in];
-                            next_level_1   = (pop_way == 2'b01)             ? 2'b00 :
-                                             (level1[set_in] < push_level)    ? (level1[set_in] + 2'b01)    : level1[set_in];
-                            next_level_2   = (pop_way == 2'b10)             ? 2'b00 :
-                                             (level2[set_in] < push_level)    ? (level2[set_in] + 2'b01)    : level2[set_in];
-                            next_pop_level = (pop_way == 2'b11)             ? 2'b00 :
-                                             (pop_level[set_in] < push_level) ? (pop_level[set_in] + 2'b01) : pop_level[set_in];
-
-                            res_rdata_r = (offset_in == 2'b00) ? v_words[31:0]  :
-                                          (offset_in == 2'b01) ? v_words[63:32] :
-                                          (offset_in == 2'b10) ? v_words[95:64] :
-                                                                 v_words[127:96];
-                            next_state  = IDLE;
-                        end 
-                        default: begin
-                            v_lookup_en_r     = 1'b0;
-                            v_evict_en_r      = valid[set_in][pop_way];
-                            busy_r            = 1'b1;
-                            assert_write_back = valid[set_in][pop_way] && v_will_evict_dirty;
-                            next_state        = (valid[set_in][pop_way] && v_will_evict_dirty) ? STORE_WORD : LOAD_CACHE;
-                        end
-                        endcase
+                        busy_r            = 1'b1;
+                        assert_write_back = pop_dirty;
+                        next_state        = pop_dirty ? STORE_WORD : LOAD_CACHE;
                     end
 
                     default: begin
@@ -608,7 +453,7 @@ module cache (
                 busy_r = 1'b1;
 
                 case (write_back_time)
-                    1'b1: begin
+                   1'b1: begin
                         mem_wen_r        = i_mem_ready;
                         mem_addr_r       = i_mem_ready ? miss_addr : 32'b0;
                         mem_wdata_r      = i_mem_ready ? miss_data : 32'b0;
@@ -639,8 +484,9 @@ module cache (
                     end
 
                     default: begin
-                        next_state = IDLE;
+                       next_state = IDLE;
                     end
+
                 endcase
             end
 
@@ -649,7 +495,6 @@ module cache (
             end
         endcase
     end
-
 endmodule
 
 `default_nettype wire
