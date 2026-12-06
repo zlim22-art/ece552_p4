@@ -69,6 +69,8 @@ module hazard_forward_ctrl(
 
     output wire mem_ex_forwarding_rs1,
     output wire mem_ex_forwarding_rs2,
+    output wire ex_id_forwarding_rs1,
+    output wire ex_id_forwarding_rs2,
     output wire id_resolve_hazard
 
     // output wire mem_ex_forwarding_rs1_load_rslt,
@@ -107,6 +109,10 @@ wire writing_to_memory;
 
 wire instructions_after_load;
 wire id_resolves_pc;
+wire id_resolve_ex_rs1;
+wire id_resolve_ex_rs2;
+wire id_resolve_mem_rs1;
+wire id_resolve_mem_rs2;
 wire id_resolve_ex_hazard;
 wire id_resolve_mem_hazard;
 
@@ -169,14 +175,23 @@ assign RAW_hazzard_mem_ex = ex_writes_rd && (ex_rd_addr != 5'd0) &&
 
 assign RAW_hazzard = RAW_hazzard_id_ex || RAW_hazzard_id_mem || RAW_hazzard_mem_ex;
 assign id_resolves_pc = valid_id && (id_inst_vector[6] || id_inst_vector[4]);
-assign id_resolve_ex_hazard = ex_writes_rd && (ex_rd_addr != 5'd0) &&
-                              ((uses_rs1 && (id_rs1_addr == ex_rd_addr)) ||
-                               (uses_rs2 && (id_rs2_addr == ex_rd_addr)));
-assign id_resolve_mem_hazard = mem_writes_rd && (mem_rd_addr != 5'd0) &&
-                               ((uses_rs1 && (id_rs1_addr == mem_rd_addr)) ||
-                                (uses_rs2 && (id_rs2_addr == mem_rd_addr)));
+assign id_resolve_ex_rs1 = ex_writes_rd && (ex_rd_addr != 5'd0) &&
+                           uses_rs1 && (id_rs1_addr == ex_rd_addr);
+assign id_resolve_ex_rs2 = ex_writes_rd && (ex_rd_addr != 5'd0) &&
+                           uses_rs2 && (id_rs2_addr == ex_rd_addr);
+assign id_resolve_ex_hazard = id_resolve_ex_rs1 || id_resolve_ex_rs2;
+assign id_resolve_mem_rs1 = mem_writes_rd && (mem_rd_addr != 5'd0) &&
+                            uses_rs1 && (id_rs1_addr == mem_rd_addr) &&
+                            !id_resolve_ex_rs1;
+assign id_resolve_mem_rs2 = mem_writes_rd && (mem_rd_addr != 5'd0) &&
+                            uses_rs2 && (id_rs2_addr == mem_rd_addr) &&
+                            !id_resolve_ex_rs2;
+assign id_resolve_mem_hazard = id_resolve_mem_rs1 || id_resolve_mem_rs2;
+assign ex_id_forwarding_rs1 = id_resolves_pc && id_resolve_ex_rs1 && !ex_is_load;
+assign ex_id_forwarding_rs2 = id_resolves_pc && id_resolve_ex_rs2 && !ex_is_load;
 assign id_resolve_hazard = id_resolves_pc &&
-                           (id_resolve_ex_hazard || id_resolve_mem_hazard);
+                           ((id_resolve_ex_hazard && ex_is_load) ||
+                            id_resolve_mem_hazard);
 
     // assign inst_vector = {
     //     is_rtype,            // [10]

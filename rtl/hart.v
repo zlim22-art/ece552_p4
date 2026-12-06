@@ -244,6 +244,9 @@ module hart #(
     wire id_redirect_raw;
     wire id_redirect;
     wire id_resolve_hazard;
+    wire ex_id_forwarding_rs1;
+    wire ex_id_forwarding_rs2;
+    wire [31:0] ex_id_forwarding_data;
     wire [10:0] ex_inst_vector;
 
     // memory 
@@ -423,6 +426,9 @@ module hart #(
         .rst_n(~i_rst),
         .instruction(id_inst),
         .pc(id_pc),
+        .ex_id_forwarding_rs1(ex_id_forwarding_rs1),
+        .ex_id_forwarding_rs2(ex_id_forwarding_rs2),
+        .ex_id_forwarding_data(ex_id_forwarding_data),
         .write_dad_addrs(wb_rd_addr),
         .wb_load_rslt(wb_rd_data),
         .wb_write_enable(wb_regwrite),
@@ -552,6 +558,11 @@ module hart #(
         ex_is_jal ||
         ex_is_jalr) &&
         (ex_rd_addr != 5'd0);
+
+    assign ex_id_forwarding_data = ex_is_lui ? ex_imm :
+                                   (ex_is_jal || ex_is_jalr) ?
+                                       ex_pc + 32'd4 :
+                                   alu_result;
 
     // data used for ex-ex forwarding right after ex/mem pipe
     assign forwarded_data = mem_inst_vector[3] ? mem_imm :
@@ -833,6 +844,8 @@ module hart #(
         .ex_ex_forwarding_rs2(ex_ex_forwarding_rs2),
         .mem_ex_forwarding_rs1(mem_ex_forwarding_rs1),
         .mem_ex_forwarding_rs2(mem_ex_forwarding_rs2),
+        .ex_id_forwarding_rs1(ex_id_forwarding_rs1),
+        .ex_id_forwarding_rs2(ex_id_forwarding_rs2),
         .id_resolve_hazard(id_resolve_hazard)
     );
 

@@ -3,6 +3,9 @@ module decode (
     input wire rst_n,
     input wire [31:0] instruction,
     input wire [31:0] pc,
+    input wire ex_id_forwarding_rs1,
+    input wire ex_id_forwarding_rs2,
+    input wire [31:0] ex_id_forwarding_data,
     input wire [4:0]  write_dad_addrs,     // Write-back destination register address
     input wire [31:0] wb_load_rslt,        // Write-back data
     input wire wb_write_enable,     // Register write enable
@@ -32,6 +35,9 @@ module decode (
     output wire [4:0] rd_addr,
     output wire [10:0] inst_vector      // makes stuff esier when piping this
 );
+    wire [31:0] rf_rs1_data;
+    wire [31:0] rf_rs2_data;
+
     // falg generation for cheking instruction type
     flag_gen flag_gen_inst (
         .opcode (instruction[6:0]),
@@ -70,13 +76,15 @@ module decode (
         .i_rd_waddr (write_dad_addrs),    
         .i_rd_wdata (wb_load_rslt),       
         .i_rd_wen (wb_write_enable),    
-        .o_rs1_rdata (rs1_data), 
-        .o_rs2_rdata (rs2_data)  
+        .o_rs1_rdata (rf_rs1_data),
+        .o_rs2_rdata (rf_rs2_data)
     );
 
     assign rs1_addr = instruction[19:15];
     assign rs2_addr = instruction[24:20];
     assign rd_addr = instruction[11:7];
+    assign rs1_data = ex_id_forwarding_rs1 ? ex_id_forwarding_data : rf_rs1_data;
+    assign rs2_data = ex_id_forwarding_rs2 ? ex_id_forwarding_data : rf_rs2_data;
     pc_cntrl pc_cntrl_inst (
         .functionselect(instruction[14:12]),
         .jmp_flag(is_jal),
