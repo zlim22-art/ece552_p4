@@ -211,6 +211,7 @@ module hart #(
     wire [31:0] alu_result;
     wire alu_eq, alu_slt, alu_n, alu_z, alu_v, alu_c;
 
+    wire [31:0] id_next_pc;
     wire [31:0] ex_next_pc;
     wire [31:0] ex_pc;
     wire [31:0] ex_inst;
@@ -240,8 +241,9 @@ module hart #(
     wire ex_valid;
     wire ex_is_ebreak;
     wire ex_invalid_instruction;
-    wire ex_redirect_raw;
-    wire ex_redirect;
+    wire id_redirect_raw;
+    wire id_redirect;
+    wire id_resolve_hazard;
     wire [10:0] ex_inst_vector;
 
     // memory 
@@ -339,8 +341,8 @@ module hart #(
         .clk(i_clk),
         .rst_n(~i_rst),
         .stall(!fetch_accepted),
-        .redirect(ex_redirect),
-        .next_pc(ex_next_pc),
+        .redirect(id_redirect),
+        .next_pc(id_next_pc),
         .current_pc(pc),
         .pc_plus4(pc_plus4)
     );
@@ -364,13 +366,13 @@ module hart #(
         !inst_pending &&
         !ifid_buffer_full && 
         !clear_if_id && 
-        !ex_redirect;
+        !id_redirect;
 
     assign if_valid = !i_rst && 
         !icache_busy &&
         (icache_req || inst_pending) && 
         !discard_pending && 
-        !ex_redirect;
+        !id_redirect;
 
     assign fetch_accepted = if_valid && 
         !ifid_buffer_full && 
@@ -389,7 +391,7 @@ module hart #(
             if (inst_pending && !icache_busy) begin
                 inst_pending <= 1'b0;
                 discard_pending <= 1'b0;
-            end else if (inst_pending && ex_redirect) begin
+            end else if (inst_pending && id_redirect) begin
                 discard_pending <= 1'b1;
             end
         end
@@ -420,12 +422,15 @@ module hart #(
         .clk(i_clk),
         .rst_n(~i_rst),
         .instruction(id_inst),
+        .pc(id_pc),
         .write_dad_addrs(wb_rd_addr),
         .wb_load_rslt(wb_rd_data),
         .wb_write_enable(wb_regwrite),
         .rs1_data(rs1_data),
         .rs2_data(rs2_data),
         .imm(imm),
+        .next_pc(id_next_pc),
+        .redirect(id_redirect_raw),
         .flag(id_flags),
         .is_rtype(is_rtype),
         .is_itype_alu(is_itype_alu),
@@ -454,6 +459,7 @@ module hart #(
         .rst_n(~i_rst),
         
         .id_pc(id_pc),
+        .id_next_pc(id_next_pc),
         .id_inst(id_inst),
         .id_valid(id_valid),
         .imm(imm),
@@ -480,6 +486,7 @@ module hart #(
         .invalid_instruction(invalid_instruction),
 
         .ex_pc(ex_pc),
+        .ex_next_pc(ex_next_pc),
         .ex_inst(ex_inst),
         .ex_imm(ex_imm),
         .ex_rs1_data(ex_rs1_data),
@@ -519,26 +526,20 @@ module hart #(
         .is_auipc(ex_is_auipc),
         .flag(ex_flag),
         .pc(ex_pc),
-        .instruction(ex_inst),
         .rs1_data(forwarded_rs1),
         .rs2_data(forwarded_rs2),
         .imm(ex_imm),
-        .is_jal(ex_is_jal),
-        .is_jalr(ex_is_jalr),
-        .is_branch(ex_is_branch),
-        .is_ebreak(ex_is_ebreak),
         .alu_result(alu_result),
         .alu_eq(alu_eq),
         .alu_slt(alu_slt),
         .alu_n(alu_n),
         .alu_z(alu_z),
         .alu_v(alu_v),
-        .alu_c(alu_c),
-        .nxt_pc(ex_next_pc),
-        .ex_redirect(ex_redirect_raw)
+        .alu_c(alu_c)
     );
 
-    assign ex_redirect = ex_valid && ex_redirect_raw && !mem_wait;
+    assign id_redirect = id_valid && id_redirect_raw &&
+                         !id_resolve_hazard && !mem_wait;
 
     assign ex_regwrite =
         ex_valid &&
@@ -794,7 +795,7 @@ module hart #(
         .ex_is_store(ex_is_store),
         .id_ex_flgs(ex_flag),
         .ex_rd_addr(ex_rd_addr),
-        .ex_redirect(ex_redirect),
+        .id_redirect(id_redirect),
 
         // from mem stage
         .mem_rs1_addr(mem_rs1_addr),
@@ -831,7 +832,8 @@ module hart #(
         .ex_ex_forwarding_rs1(ex_ex_forwarding_rs1),
         .ex_ex_forwarding_rs2(ex_ex_forwarding_rs2),
         .mem_ex_forwarding_rs1(mem_ex_forwarding_rs1),
-        .mem_ex_forwarding_rs2(mem_ex_forwarding_rs2)
+        .mem_ex_forwarding_rs2(mem_ex_forwarding_rs2),
+        .id_resolve_hazard(id_resolve_hazard)
     );
 
     assign wb_rd_data =

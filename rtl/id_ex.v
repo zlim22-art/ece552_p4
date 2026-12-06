@@ -2,6 +2,7 @@ module id_ex_pipeline(
     input clk,
     input rst_n,
     input [31:0] id_pc,
+    input [31:0] id_next_pc,
     input [31:0] id_inst,
     input wire flush,
     input wire stall,
@@ -31,6 +32,7 @@ module id_ex_pipeline(
     input wire [10:0] id_inst_vector,
     
     output reg [31:0] ex_pc,
+    output reg [31:0] ex_next_pc,
     output reg [31:0] ex_inst,
     output reg [31:0] ex_imm,
     output reg [31:0] ex_rs1_data,
@@ -61,6 +63,7 @@ module id_ex_pipeline(
     always @(posedge clk) begin
         if (!rst_n) begin
             ex_pc                  <= 32'b0;
+            ex_next_pc             <= 32'b0;
             ex_inst                <= 32'b0;
             ex_imm                 <= 32'b0;
             ex_rs1_data            <= 32'b0;
@@ -89,6 +92,7 @@ module id_ex_pipeline(
         end
         else if (flush) begin
             ex_pc                  <= 32'b0;
+            ex_next_pc             <= 32'b0;
             ex_inst                <= 32'b0;
             ex_imm                 <= 32'b0;
             ex_rs1_data            <= 32'b0;
@@ -118,6 +122,7 @@ module id_ex_pipeline(
         else if (stall) begin
             // hold current values during a stall
             ex_pc                  <= ex_pc;
+            ex_next_pc             <= ex_next_pc;
             ex_inst                <= ex_inst;
             ex_imm                 <= ex_imm;
             ex_rs1_data            <= ex_rs1_data;
@@ -146,6 +151,7 @@ module id_ex_pipeline(
         end
         else begin
             ex_pc                  <= id_pc;
+            ex_next_pc             <= id_next_pc;
             ex_inst                <= id_inst;
             ex_imm                 <= imm;
             ex_rs1_data            <= rs1_data;
