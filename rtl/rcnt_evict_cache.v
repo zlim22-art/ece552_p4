@@ -113,11 +113,24 @@ module victim_cache #(
         o_will_evict_vector = 128'd0;
         o_will_evict_addr   = 32'd0;
         o_will_evict_dirty  = 1'b0;
-        for (k = 0; k < SETS; k = k + 1) begin
-            next_valid[k] = valid[k];
-            next_dirty[k] = dirty[k];
-            next_nru[k]   = nru[k];
-        end
+        
+
+
+        next_valid[0] = valid[0];
+        next_dirty[0] = dirty[0];
+        next_nru[0]   = nru[0];
+
+        next_valid[1] = valid[1];
+        next_dirty[1] = dirty[1];
+        next_nru[1]   = nru[1];
+
+        next_valid[2] = valid[2];
+        next_dirty[2] = dirty[2];
+        next_nru[2]   = nru[2];
+
+        next_valid[3] = valid[3];
+        next_dirty[3] = dirty[3];
+        next_nru[3]   = nru[3];
         case ({way0_hit, way1_hit, i_lookup_en, ~i_evict_en})
             CASE_HIT_WAY0: begin
                 o_hit            = 1'b1;

@@ -241,7 +241,7 @@ module cache (
         .FULL_TAG_W (28),
         .WORDS      (4),
         .WORD_W     (2)
-    ) victim_cache (
+    ) u_victim_cache (
         .i_clk               (i_clk),
         .i_rst               (i_rst),
         .i_lookup_en         (v_lookup_en_r),
@@ -471,19 +471,27 @@ module cache (
                     REQ_READ_MISS, REQ_WRITE_MISS: begin
                         v_lookup_en_r = 1'b1;
 
-                        if (v_hit) begin
+                        case (v_hit) 
+                            1'b1: begin 
                             busy_r                = 1'b0;
                             write_enable_to_cache = 1'b1;
                             write_full_line       = 1'b1;
                             promoted_line         = v_words;
-                            if (i_req_wen) begin
-                                case (offset_in)
-                                    2'b00: promoted_line[31:0]   = masked_data;
-                                    2'b01: promoted_line[63:32]  = masked_data;
-                                    2'b10: promoted_line[95:64]  = masked_data;
-                                    2'b11: promoted_line[127:96] = masked_data;
-                                endcase
-                            end
+                            case (i_req_wen)
+                                1'b1: begin
+                                    case (offset_in)
+                                        2'b00: promoted_line[31:0]   = masked_data;
+                                        2'b01: promoted_line[63:32]  = masked_data;
+                                        2'b10: promoted_line[95:64]  = masked_data;
+                                        2'b11: promoted_line[127:96] = masked_data;
+                                        default: begin 
+
+                                        end
+                                    endcase
+                                end
+                                default: begin
+                                end
+                            endcase
                             promoted_dirty = i_req_wen ? 1'b1 : v_hit_dirty;
 
                             next_line_0 = (pop_way == 2'b00) ? promoted_line : next_line_0;
@@ -520,13 +528,15 @@ module cache (
                                           (offset_in == 2'b10) ? v_words[95:64] :
                                                                  v_words[127:96];
                             next_state  = IDLE;
-                        end else begin
+                        end 
+                        default: begin
                             v_lookup_en_r     = 1'b0;
                             v_evict_en_r      = valid[set_in][pop_way];
                             busy_r            = 1'b1;
                             assert_write_back = valid[set_in][pop_way] && v_will_evict_dirty;
                             next_state        = (valid[set_in][pop_way] && v_will_evict_dirty) ? STORE_WORD : LOAD_CACHE;
                         end
+                        endcase
                     end
 
                     default: begin
