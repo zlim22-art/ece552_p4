@@ -241,7 +241,7 @@ module cache (
         .FULL_TAG_W (28),
         .WORDS      (4),
         .WORD_W     (2)
-    ) u_victim_cache (
+    ) victim_cache (
         .i_clk               (i_clk),
         .i_rst               (i_rst),
         .i_lookup_en         (v_lookup_en_r),
