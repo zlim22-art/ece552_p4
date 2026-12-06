@@ -338,8 +338,7 @@ module hart #(
     wire id_control_wait;
     wire id_ex_match1, id_ex_match2;
     wire id_mem_match1, id_mem_match2;
-    wire [31:0] id_mem_value;
-    wire [31:0] id_pc_rs1, id_pc_rs2;
+    wire id_wb_match1, id_wb_match2;
 
     // first we fetch
     fetch #(
@@ -423,23 +422,19 @@ module hart #(
         .buffer_full(ifid_buffer_full)
     );
 
-    // mem to id forwarding, wb to decode forwarding, and stall if value needed is in execute
+    // stall branches and JALR until all required operands are in the RF.
     assign id_control = id_valid && (is_branch || is_jalr);
 
     assign id_ex_match1 = ex_regwrite && (ex_rd_addr == id_rs1_addr);
     assign id_ex_match2 = ex_regwrite && (ex_rd_addr == id_rs2_addr);
-    assign id_control_wait = id_control && (id_ex_match1 || (is_branch && id_ex_match2));
-
     assign id_mem_match1 = mem_regwrite && (mem_rd_addr == id_rs1_addr);
     assign id_mem_match2 = mem_regwrite && (mem_rd_addr == id_rs2_addr);
+    assign id_wb_match1 = wb_regwrite && (wb_rd_addr == id_rs1_addr);
+    assign id_wb_match2 = wb_regwrite && (wb_rd_addr == id_rs2_addr);
 
-    assign id_mem_value = mem_is_load ? load_data : forwarded_data;
-
-    assign id_pc_rs1 = id_mem_match1 ? id_mem_value :
-        (wb_regwrite && wb_rd_addr == id_rs1_addr) ? wb_rd_data : rs1_data;
-
-    assign id_pc_rs2 = id_mem_match2 ? id_mem_value :
-        (wb_regwrite && wb_rd_addr == id_rs2_addr) ? wb_rd_data : rs2_data;
+    assign id_control_wait = id_control &&
+        (id_ex_match1 || id_mem_match1 || id_wb_match1 ||
+         (is_branch && (id_ex_match2 || id_mem_match2 || id_wb_match2)));
 
     assign id_redirect = id_valid && id_redirect_raw && !stall_if_id;
 
@@ -449,8 +444,6 @@ module hart #(
         .rst_n(~i_rst),
         .instruction(id_inst),
         .pc_curr(id_pc),
-        .pc_rs1_data(id_pc_rs1),
-        .pc_rs2_data(id_pc_rs2),
         .pc_nxt(id_next_pc),
         .redirect(id_redirect_raw),
         .write_dad_addrs(wb_rd_addr),
@@ -492,8 +485,8 @@ module hart #(
         .id_inst(id_inst),
         .id_valid(id_valid),
         .imm(imm),
-        .rs1_data((is_branch || is_jalr) ? id_pc_rs1 : rs1_data),
-        .rs2_data(is_branch ? id_pc_rs2 : rs2_data),
+        .rs1_data(rs1_data),
+        .rs2_data(rs2_data),
         .rs1_addr(id_rs1_addr),
         .rs2_addr(id_rs2_addr),
         .rd_addr(id_rd_addr),
