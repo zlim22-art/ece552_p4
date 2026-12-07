@@ -1,8 +1,15 @@
 `default_nettype none
 
 module cache (
+    // Global clock.
     input  wire        i_clk,
+    // Synchronous active-high reset.
     input  wire        i_rst,
+    // External memory interface. See hart interface for details. This
+    // interface is nearly identical to the phase 5 memory interface, with the
+    // exception that the byte mask (`o_mem_mask`) has been removed. This is
+    // no longer needed as the cache will only access the memory at word
+    // granularity, and implement masking internally.
     input  wire        i_mem_ready,
     output wire [31:0] o_mem_addr,
     output wire        o_mem_ren,
@@ -10,12 +17,53 @@ module cache (
     output wire [31:0] o_mem_wdata,
     input  wire [31:0] i_mem_rdata,
     input  wire        i_mem_valid,
+    // Interface to CPU hart. This is nearly identical to the phase 5 hart memory
+    // interface, but includes a stall signal (`o_busy`), and the input/output
+    // polarities are swapped for obvious reasons.
+    //
+    // The CPU should use this as a stall signal for both instruction fetch
+    // (IF) and memory (MEM) stages, from the instruction or data cache
+    // respectively. If a memory request is made (`i_req_ren` for instruction
+    // cache, or either `i_req_ren` or `i_req_wen` for data cache), this
+    // should be asserted *combinationally* if the request results in a cache
+    // miss.
+    //
+    // In case of a cache miss, the CPU must stall the respective pipeline
+    // stage and deassert ren/wen on subsequent cycles, until the cache
+    // deasserts `o_busy` to indicate it has serviced the cache miss. However,
+    // the CPU must keep the other request lines constant. For example, the
+    // CPU should not change the request address while stalling.
     output wire        o_busy,
+    // 32-bit read/write address to access from the cache. This should be
+    // 32-bit aligned (i.e. the two LSBs should be zero). See `i_req_mask` for
+    // how to perform half-word and byte accesses to unaligned addresses.
     input  wire [31:0] i_req_addr,
+    // When asserted, the cache should perform a read at the aligned address
+    // specified by `i_req_addr` and return the 32-bit word at that address,
+    // either immediately (i.e. combinationally) on a cache hit, or
+    // synchronously on a cache miss. It is illegal to assert this and
+    // `i_dmem_wen` on the same cycle.
     input  wire        i_req_ren,
+    // When asserted, the cache should perform a write at the aligned address
+    // specified by `i_req_addr` with the 32-bit word provided in
+    // `o_req_wdata` (specified by the mask). This is necessarily synchronous,
+    // but may either happen on the next clock edge (on a cache hit) or after
+    // multiple cycles of latency (cache miss). As the cache is write-through
+    // and write-allocate, writes must be applied to both the cache and
+    // underlying memory.
+    // It is illegal to assert this and `i_dmem_ren` on the same cycle.
     input  wire        i_req_wen,
+    // The memory interface expects word (32 bit) aligned addresses. However,
+    // the processor supports byte and half-word loads and stores at unaligned and
+    // 16-bit aligned addresses, respectively. To support this, the access
+    // mask specifies which bytes within the 32-bit word are actually read
+    // from or written to memory.
     input  wire [ 3:0] i_req_mask,
+    // The 32-bit word to write to memory, if the request is a write
+    // (i_req_wen is asserted). Only the bytes corresponding to set bits in
+    // the mask should be written into the cache (and to backing memory).
     input  wire [31:0] i_req_wdata,
+    // THe 32-bit data word read from memory on a read request.
     output wire [31:0] o_res_rdata
 );
     // 16 sets * 4 ways per set * 16 bytes per way = 1K cache
@@ -59,12 +107,12 @@ module cache (
         REQ_WRITE_MISS = 3'b010;
 
     reg [2:0] state, next_state;
-    reg [2:0] req_cnt;      // 3'b000..3'b100: counts read requests issued to memory
-    reg [1:0] resp_cnt;     // 2'b00..2'b11: counts returning words written to cache
-    reg [1:0] wb_cnt;       // 2'b00..2'b11: counts dirty words flushed in STORE_WORD
+    reg [2:0] req_cnt;      
+    reg [1:0] wb_cnt;      
     reg       req_is_write;
     reg [1:0] miss_way;
     reg       write_back_time;
+    reg       post_miss_release;
 
     wire hit_way_0 = valid[set_in][0] && (tags0[set_in] == tag_in);
     wire hit_way_1 = valid[set_in][1] && (tags1[set_in] == tag_in);
@@ -232,13 +280,14 @@ module cache (
 
     always @(posedge i_clk) begin
         if (i_rst) begin
-            state           <= IDLE;
-            req_cnt         <= 3'b000;
-            resp_cnt        <= 2'b00;
-            wb_cnt          <= 2'b00;
-            req_is_write    <= 1'b0;
-            miss_way        <= 2'b00;
-            write_back_time <= 1'b0;
+            state             <= IDLE;
+            req_cnt           <= 3'b000;
+            resp_cnt          <= 2'b00;
+            wb_cnt            <= 2'b00;
+            req_is_write      <= 1'b0;
+            miss_way          <= 2'b00;
+            write_back_time   <= 1'b0;
+            post_miss_release <= 1'b0;
         end else begin
             state <= next_state;
 
@@ -248,10 +297,13 @@ module cache (
                 write_back_time <= 1'b0;
             end
 
-            if ((state == IDLE) && (i_req_ren || i_req_wen) && miss) begin
+            if ((state == IDLE) && !post_miss_release && (i_req_ren || i_req_wen) && miss) begin
                 req_is_write <= i_req_wen;
                 miss_way     <= pop_way;
             end
+
+        
+            post_miss_release <= (state == STORE_WORD) && !write_back_time && (next_state == IDLE);
 
             req_cnt  <= (state == LOAD_CACHE) ? (req_inc  ? (req_cnt  + 3'b001) : req_cnt)  : 3'b000;
             resp_cnt <= (state == LOAD_CACHE) ? (resp_inc ? (resp_cnt + 2'b01)  : resp_cnt) : 2'b00;
@@ -301,7 +353,7 @@ module cache (
         case (state)
             IDLE: begin
                 next_state = IDLE;
-                case ({i_req_ren, i_req_wen, hit})
+                case ({i_req_ren && !post_miss_release, i_req_wen && !post_miss_release, hit})
                     REQ_READ_HIT: begin
                         busy_r          = 1'b0;
                         push_level_only = 1'b1;
