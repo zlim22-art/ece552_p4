@@ -66,23 +66,13 @@ module cache (
     // THe 32-bit data word read from memory on a read request.
     output wire [31:0] o_res_rdata
 );
-    // These parameters are equivalent to those provided in the project
-    // 6 specification. Feel free to use them, but hardcoding these numbers
-    // rather than using the localparams is also permitted, as long as the
-    // same values are used (and consistent with the project specification).
-    //
     // 16 sets * 4 ways per set * 16 bytes per way = 1K cache
-    localparam O = 4;
-    localparam S = 4;
-    // ** and / are course-rules-banned (real hardware power/divide
-    // operators synthesize poorly); O and S are fixed per the note above,
-    // so these are equivalent shift-based constant expressions, not a
-    // behavior change.
+    localparam O     = 4;
+    localparam S     = 4;
     localparam DEPTH = 1 << S;
-    localparam W = 4;
-    localparam T = 32 - O - S;
-    localparam D = (1 << O) >> 2;
-
+    localparam W     = 4;
+    localparam T     = 32 - O - S;
+    localparam D     = (1 << O) >> 2;
 
     wire [T - 1:0] tag_in    = i_req_addr[31:8];
     wire [S - 1:0] set_in    = i_req_addr[7:4];
@@ -118,11 +108,12 @@ module cache (
 
     reg [2:0] state, next_state;
     reg [2:0] req_cnt;      // 3'b000..3'b100: counts read requests issued to memory
-    reg [1:0] resp_cnt;     
+    reg [1:0] resp_cnt;     // 2'b00..2'b11: counts returning words written to cache
     reg [1:0] wb_cnt;       // 2'b00..2'b11: counts dirty words flushed in STORE_WORD
     reg       req_is_write;
     reg [1:0] miss_way;
     reg       write_back_time;
+    reg       post_miss_release;
 
     wire hit_way_0 = valid[set_in][0] && (tags0[set_in] == tag_in);
     wire hit_way_1 = valid[set_in][1] && (tags1[set_in] == tag_in);
@@ -170,7 +161,6 @@ module cache (
         i_req_mask[0] ? i_req_wdata[7:0]   : old_word[7:0]
     };
 
-    // Victim tag & data word for dirty write-back in STORE_WORD
     wire [T - 1:0] miss_tag  = (miss_way == 2'b00) ? tags0[set_in] :
                                (miss_way == 2'b01) ? tags1[set_in] :
                                (miss_way == 2'b10) ? tags2[set_in] : tags3[set_in];
@@ -211,46 +201,63 @@ module cache (
     assign o_busy      = !i_rst && busy_r;
     assign o_res_rdata = res_rdata_r;
 
-   always @(posedge i_clk) begin
-        if (write_enable_to_cache) begin
-            datas0[set_in][0] <= (target_word == 2'b00) ? next_data_0 : datas0[set_in][0];
-            datas0[set_in][1] <= (target_word == 2'b01) ? next_data_0 : datas0[set_in][1];
-            datas0[set_in][2] <= (target_word == 2'b10) ? next_data_0 : datas0[set_in][2];
-            datas0[set_in][3] <= (target_word == 2'b11) ? next_data_0 : datas0[set_in][3];
-
-            datas1[set_in][0] <= (target_word == 2'b00) ? next_data_1 : datas1[set_in][0];
-            datas1[set_in][1] <= (target_word == 2'b01) ? next_data_1 : datas1[set_in][1];
-            datas1[set_in][2] <= (target_word == 2'b10) ? next_data_1 : datas1[set_in][2];
-            datas1[set_in][3] <= (target_word == 2'b11) ? next_data_1 : datas1[set_in][3];
-
-            datas2[set_in][0] <= (target_word == 2'b00) ? next_data_2 : datas2[set_in][0];
-            datas2[set_in][1] <= (target_word == 2'b01) ? next_data_2 : datas2[set_in][1];
-            datas2[set_in][2] <= (target_word == 2'b10) ? next_data_2 : datas2[set_in][2];
-            datas2[set_in][3] <= (target_word == 2'b11) ? next_data_2 : datas2[set_in][3];
-
-            datas3[set_in][0] <= (target_word == 2'b00) ? next_data_3 : datas3[set_in][0];
-            datas3[set_in][1] <= (target_word == 2'b01) ? next_data_3 : datas3[set_in][1];
-            datas3[set_in][2] <= (target_word == 2'b10) ? next_data_3 : datas3[set_in][2];
-            datas3[set_in][3] <= (target_word == 2'b11) ? next_data_3 : datas3[set_in][3];
-        end
-    end
-
     genvar g_idx;
     generate
-        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_cache_sets
+        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_sets
             always @(posedge i_clk) begin
                 if (i_rst) begin
+                    datas0[g_idx][0] <= 32'b0;
+                    datas0[g_idx][1] <= 32'b0;
+                    datas0[g_idx][2] <= 32'b0;
+                    datas0[g_idx][3] <= 32'b0;
+
+                    datas1[g_idx][0] <= 32'b0;
+                    datas1[g_idx][1] <= 32'b0;
+                    datas1[g_idx][2] <= 32'b0;
+                    datas1[g_idx][3] <= 32'b0;
+
+                    datas2[g_idx][0] <= 32'b0;
+                    datas2[g_idx][1] <= 32'b0;
+                    datas2[g_idx][2] <= 32'b0;
+                    datas2[g_idx][3] <= 32'b0;
+
+                    datas3[g_idx][0] <= 32'b0;
+                    datas3[g_idx][1] <= 32'b0;
+                    datas3[g_idx][2] <= 32'b0;
+                    datas3[g_idx][3] <= 32'b0;
+
                     valid[g_idx]     <= 4'b0000;
                     dirty[g_idx]     <= 4'b0000;
                     level0[g_idx]    <= 2'b00;
                     level1[g_idx]    <= 2'b01;
                     level2[g_idx]    <= 2'b10;
                     pop_level[g_idx] <= 2'b11;
+
                     tags0[g_idx]     <= {T{1'b0}};
                     tags1[g_idx]     <= {T{1'b0}};
                     tags2[g_idx]     <= {T{1'b0}};
                     tags3[g_idx]     <= {T{1'b0}};
                 end else if (write_enable_to_cache && (g_idx == set_in)) begin
+                    datas0[g_idx][0] <= (target_word == 2'b00) ? next_data_0 : datas0[g_idx][0];
+                    datas0[g_idx][1] <= (target_word == 2'b01) ? next_data_0 : datas0[g_idx][1];
+                    datas0[g_idx][2] <= (target_word == 2'b10) ? next_data_0 : datas0[g_idx][2];
+                    datas0[g_idx][3] <= (target_word == 2'b11) ? next_data_0 : datas0[g_idx][3];
+
+                    datas1[g_idx][0] <= (target_word == 2'b00) ? next_data_1 : datas1[g_idx][0];
+                    datas1[g_idx][1] <= (target_word == 2'b01) ? next_data_1 : datas1[g_idx][1];
+                    datas1[g_idx][2] <= (target_word == 2'b10) ? next_data_1 : datas1[g_idx][2];
+                    datas1[g_idx][3] <= (target_word == 2'b11) ? next_data_1 : datas1[g_idx][3];
+
+                    datas2[g_idx][0] <= (target_word == 2'b00) ? next_data_2 : datas2[g_idx][0];
+                    datas2[g_idx][1] <= (target_word == 2'b01) ? next_data_2 : datas2[g_idx][1];
+                    datas2[g_idx][2] <= (target_word == 2'b10) ? next_data_2 : datas2[g_idx][2];
+                    datas2[g_idx][3] <= (target_word == 2'b11) ? next_data_2 : datas2[g_idx][3];
+
+                    datas3[g_idx][0] <= (target_word == 2'b00) ? next_data_3 : datas3[g_idx][0];
+                    datas3[g_idx][1] <= (target_word == 2'b01) ? next_data_3 : datas3[g_idx][1];
+                    datas3[g_idx][2] <= (target_word == 2'b10) ? next_data_3 : datas3[g_idx][2];
+                    datas3[g_idx][3] <= (target_word == 2'b11) ? next_data_3 : datas3[g_idx][3];
+
                     tags0[g_idx]     <= next_tag_0;
                     tags1[g_idx]     <= next_tag_1;
                     tags2[g_idx]     <= next_tag_2;
@@ -273,13 +280,14 @@ module cache (
 
     always @(posedge i_clk) begin
         if (i_rst) begin
-            state           <= IDLE;
-            req_cnt         <= 3'b000;
-            resp_cnt        <= 2'b00;
-            wb_cnt          <= 2'b00;
-            req_is_write    <= 1'b0;
-            miss_way        <= 2'b00;
-            write_back_time <= 1'b0;
+            state             <= IDLE;
+            req_cnt           <= 3'b000;
+            resp_cnt          <= 2'b00;
+            wb_cnt            <= 2'b00;
+            req_is_write      <= 1'b0;
+            miss_way          <= 2'b00;
+            write_back_time   <= 1'b0;
+            post_miss_release <= 1'b0;
         end else begin
             state <= next_state;
 
@@ -289,10 +297,12 @@ module cache (
                 write_back_time <= 1'b0;
             end
 
-            if ((state == IDLE) && (i_req_ren || i_req_wen) && miss) begin
+            if ((state == IDLE) && !post_miss_release && (i_req_ren || i_req_wen) && miss) begin
                 req_is_write <= i_req_wen;
                 miss_way     <= pop_way;
             end
+
+            post_miss_release <= (state == STORE_WORD) && !write_back_time && (next_state == IDLE);
 
             req_cnt  <= (state == LOAD_CACHE) ? (req_inc  ? (req_cnt  + 3'b001) : req_cnt)  : 3'b000;
             resp_cnt <= (state == LOAD_CACHE) ? (resp_inc ? (resp_cnt + 2'b01)  : resp_cnt) : 2'b00;
@@ -342,7 +352,7 @@ module cache (
         case (state)
             IDLE: begin
                 next_state = IDLE;
-                case ({i_req_ren, i_req_wen, hit})
+                case ({i_req_ren && !post_miss_release, i_req_wen && !post_miss_release, hit})
                     REQ_READ_HIT: begin
                         busy_r          = 1'b0;
                         push_level_only = 1'b1;
@@ -449,17 +459,21 @@ module cache (
                 endcase
             end
 
+           
             STORE_WORD: begin
                 busy_r = 1'b1;
 
                 case (write_back_time)
-                   1'b1: begin
-                        mem_wen_r        = i_mem_ready;
-                        mem_addr_r       = i_mem_ready ? miss_addr : 32'b0;
-                        mem_wdata_r      = i_mem_ready ? miss_data : 32'b0;
-                        wb_inc           = i_mem_ready;
-                        clear_write_back = (i_mem_ready && wb_done);
-                        next_state       = (i_mem_ready && wb_done) ? LOAD_CACHE : STORE_WORD;
+                    1'b1: begin
+                        mem_wen_r   = i_mem_ready;
+                        mem_addr_r  = i_mem_ready ? miss_addr : 32'b0;
+                        mem_wdata_r = i_mem_ready ? miss_data : 32'b0;
+                        wb_inc      = i_mem_ready;
+
+                        if (i_mem_ready && wb_done) begin
+                            clear_write_back = 1'b1;
+                            next_state       = LOAD_CACHE;
+                        end
                     end
 
                     1'b0: begin
@@ -482,11 +496,6 @@ module cache (
                         next_pop_level = (push_way == 2'b11)             ? 2'b00 :
                                          (pop_level[set_in] < push_level) ? (pop_level[set_in] + 2'b01) : pop_level[set_in];
                     end
-
-                    default: begin
-                       next_state = IDLE;
-                    end
-
                 endcase
             end
 
