@@ -163,30 +163,6 @@ module cache (
         i_req_mask[0] ? i_req_wdata[7:0]   : old_word[7:0]
     };
 
-    reg        hold_valid;
-    reg [31:0] hold_addr;
-    reg [31:0] hold_data;
-
-    wire hold_drain    = !i_rst && hold_valid && i_mem_ready;
-    wire write_hit_req = !i_rst && (state == IDLE) && i_req_wen && hit;
-    wire send_direct   = write_hit_req && !hold_valid && i_mem_ready;
-    wire latch_hold    = write_hit_req && !send_direct && (!hold_valid || hold_drain);
-    wire write_hit_ok  = send_direct || latch_hold;
-
-    always @(posedge i_clk) begin
-        if (i_rst) begin
-            hold_valid <= 1'b0;
-            hold_addr  <= 32'b0;
-            hold_data  <= 32'b0;
-        end else if (latch_hold) begin
-            hold_valid <= 1'b1;
-            hold_addr  <= i_req_addr;
-            hold_data  <= masked_data;
-        end else if (hold_drain) begin
-            hold_valid <= 1'b0;
-        end
-    end
-
     reg           req_inc;
     reg           resp_inc;
     reg           write_enable_to_cache;
@@ -205,10 +181,10 @@ module cache (
     reg        busy_r;
     reg [31:0] res_rdata_r;
 
-    assign o_mem_addr  = hold_drain ? hold_addr : mem_addr_r;
+    assign o_mem_addr  = mem_addr_r;
     assign o_mem_ren   = !i_rst && mem_ren_r;
-    assign o_mem_wen   = !i_rst && (hold_drain || mem_wen_r);
-    assign o_mem_wdata = hold_drain ? hold_data : mem_wdata_r;
+    assign o_mem_wen   = !i_rst && mem_wen_r;
+    assign o_mem_wdata = mem_wdata_r;
     assign o_busy      = !i_rst && busy_r;
     assign o_res_rdata = res_rdata_r;
 
@@ -364,11 +340,11 @@ module cache (
                     end
 
                     REQ_WRITE_HIT: begin
-                        mem_wen_r             = send_direct;
-                        mem_addr_r            = send_direct ? i_req_addr  : 32'b0;
-                        mem_wdata_r           = send_direct ? masked_data : 32'b0;
-                        busy_r                = !write_hit_ok;
-                        write_enable_to_cache = write_hit_ok;
+                        mem_wen_r             = i_mem_ready;
+                        mem_addr_r            = i_mem_ready ? i_req_addr  : 32'b0;
+                        mem_wdata_r           = i_mem_ready ? masked_data : 32'b0;
+                        busy_r                = !i_mem_ready;
+                        write_enable_to_cache = i_mem_ready;
                         next_state            = IDLE;
                         next_data_0    = hit_way_0 ? masked_data : datas0[set_in][offset_in];
                         next_data_1    = hit_way_1 ? masked_data : datas1[set_in][offset_in];
@@ -399,8 +375,7 @@ module cache (
                 busy_r     = 1'b1;
                 mem_addr_r = {tag_in, set_in, req_cnt[1:0], 2'b00};
 
-                // Request side: wait for any held store to drain before issuing reads
-                case ({reqs_done, (i_mem_ready && !hold_valid)})
+                case ({reqs_done, i_mem_ready})
                     2'b01: begin
                         mem_ren_r = 1'b1;
                         req_inc   = 1'b1;
@@ -456,11 +431,11 @@ module cache (
             // RUNS POST MISS only
             STORE_WORD: begin
                 busy_r      = 1'b1;
-                mem_wen_r   = i_mem_ready && !hold_valid;
-                mem_addr_r  = (i_mem_ready && !hold_valid) ? i_req_addr  : 32'b0;
-                mem_wdata_r = (i_mem_ready && !hold_valid) ? masked_data : 32'b0;
+                mem_wen_r   = i_mem_ready;
+                mem_addr_r  = i_mem_ready ? i_req_addr  : 32'b0;
+                mem_wdata_r = i_mem_ready ? masked_data : 32'b0;
 
-                case (i_mem_ready && !hold_valid)
+                case (i_mem_ready)
                     1'b1: begin
                         write_enable_to_cache = 1'b1;
                         next_state            = IDLE;
