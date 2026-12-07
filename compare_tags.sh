@@ -1,11 +1,11 @@
+
 #!/usr/bin/env bash
 set -e
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="${REPO_DIR:-$SCRIPT_DIR}"
-MEM_DIR="${MEM_DIR:-$REPO_DIR/mem_files}"
-OUT_DIR="${OUT_DIR:-$REPO_DIR/tag_reports}"
-TB_FILE="${TB_FILE:-$REPO_DIR/tb/tb.v}"
+REPO_DIR="$(pwd)"
+MEM_DIR="$REPO_DIR/mem_files"
+OUT_DIR="$REPO_DIR/tag_reports"
+TB_FILE="$REPO_DIR/tb/tb.v"
 WORK_BASE="/tmp/cpi_tag_bench"
 
 if [ "$#" -gt 0 ]; then
@@ -39,7 +39,7 @@ for tag in "${TAGS[@]}"; do
     (
         cd "$SIM_DIR"
         iverilog -g2012 -o sim.vvp "$WT_DIR/rtl"/*.v "$TB_FILE"
-
+        mkdir -p "$(dirname "$CSV_FILE")"
         echo "Test,Cycles,Instructions,CPI" > "$CSV_FILE"
         for mem in "${MEM_FILES[@]}"; do
             rel="${mem#"$MEM_DIR"/}"
