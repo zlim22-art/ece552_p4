@@ -3,3 +3,6 @@ work
 *.mem
 work/*
 work/work/_*
+rtl/*.log
+rtl/*.json
+tag_reports/.csv
