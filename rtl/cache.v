@@ -115,10 +115,85 @@ module cache (
     reg       write_back_time;
     reg       post_miss_release;
 
-    wire hit_way_0 = valid[set_in][0] && (tags0[set_in] == tag_in);
-    wire hit_way_1 = valid[set_in][1] && (tags1[set_in] == tag_in);
-    wire hit_way_2 = valid[set_in][2] && (tags2[set_in] == tag_in);
-    wire hit_way_3 = valid[set_in][3] && (tags3[set_in] == tag_in);
+    reg           req_inc;
+    reg           resp_inc;
+    reg           wb_inc;
+    reg           assert_write_back;
+    reg           clear_write_back;
+    reg           write_enable_to_cache;
+    reg           push_level_only;
+    reg [    1:0] target_word;
+
+    reg [   31:0] next_data_0, next_data_1, next_data_2, next_data_3;
+    reg [T - 1:0] next_tag_0,  next_tag_1,  next_tag_2,  next_tag_3;
+    reg [    3:0] next_valid;
+    reg [    3:0] next_dirty;
+    reg [    1:0] next_level_0, next_level_1, next_level_2, next_pop_level;
+
+    wire [1:0] ram_wr_addr = target_word;
+
+    wire [31:0]    datas0_w    = datas0[set_in][offset_in];
+    wire [31:0]    datas1_w    = datas1[set_in][offset_in];
+    wire [31:0]    datas2_w    = datas2[set_in][offset_in];
+    wire [31:0]    datas3_w    = datas3[set_in][offset_in];
+    wire [31:0]    datas0_wb_w = datas0[set_in][wb_cnt];
+    wire [31:0]    datas1_wb_w = datas1[set_in][wb_cnt];
+    wire [31:0]    datas2_wb_w = datas2[set_in][wb_cnt];
+    wire [31:0]    datas3_wb_w = datas3[set_in][wb_cnt];
+    wire [31:0]    datas0_tw_w = datas0[set_in][target_word];
+    wire [31:0]    datas1_tw_w = datas1[set_in][target_word];
+    wire [31:0]    datas2_tw_w = datas2[set_in][target_word];
+    wire [31:0]    datas3_tw_w = datas3[set_in][target_word];
+    wire [T - 1:0] tags0_w     = tags0[set_in];
+    wire [T - 1:0] tags1_w     = tags1[set_in];
+    wire [T - 1:0] tags2_w     = tags2[set_in];
+    wire [T - 1:0] tags3_w     = tags3[set_in];
+
+    always @(posedge i_clk) begin
+        if (write_enable_to_cache) begin
+            datas0[set_in][ram_wr_addr] <= next_data_0;
+            datas1[set_in][ram_wr_addr] <= next_data_1;
+            datas2[set_in][ram_wr_addr] <= next_data_2;
+            datas3[set_in][ram_wr_addr] <= next_data_3;
+            tags0[set_in]               <= next_tag_0;
+            tags1[set_in]               <= next_tag_1;
+            tags2[set_in]               <= next_tag_2;
+            tags3[set_in]               <= next_tag_3;
+        end
+    end
+
+    genvar g_idx;
+    generate
+        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_meta_sets
+            always @(posedge i_clk) begin
+                if (i_rst) begin
+                    valid[g_idx]     <= 4'b0000;
+                    dirty[g_idx]     <= 4'b0000;
+                    level0[g_idx]    <= 2'b00;
+                    level1[g_idx]    <= 2'b01;
+                    level2[g_idx]    <= 2'b10;
+                    pop_level[g_idx] <= 2'b11;
+                end else if (write_enable_to_cache && (g_idx == set_in)) begin
+                    valid[g_idx]     <= next_valid;
+                    dirty[g_idx]     <= next_dirty;
+                    level0[g_idx]    <= next_level_0;
+                    level1[g_idx]    <= next_level_1;
+                    level2[g_idx]    <= next_level_2;
+                    pop_level[g_idx] <= next_pop_level;
+                end else if (push_level_only && (g_idx == set_in)) begin
+                    level0[g_idx]    <= next_level_0;
+                    level1[g_idx]    <= next_level_1;
+                    level2[g_idx]    <= next_level_2;
+                    pop_level[g_idx] <= next_pop_level;
+                end
+            end
+        end
+    endgenerate
+
+    wire hit_way_0 = valid[set_in][0] && (tags0_w == tag_in);
+    wire hit_way_1 = valid[set_in][1] && (tags1_w == tag_in);
+    wire hit_way_2 = valid[set_in][2] && (tags2_w == tag_in);
+    wire hit_way_3 = valid[set_in][3] && (tags3_w == tag_in);
 
     wire [1:0] hit_way = hit_way_0 ? 2'b00 :
                          hit_way_1 ? 2'b01 :
@@ -149,10 +224,10 @@ module cache (
 
     wire [1:0] store_way = (state == IDLE) ? hit_way : miss_way;
 
-    wire [31:0] old_word = (store_way == 2'b00) ? datas0[set_in][offset_in] :
-                           (store_way == 2'b01) ? datas1[set_in][offset_in] :
-                           (store_way == 2'b10) ? datas2[set_in][offset_in] :
-                                                  datas3[set_in][offset_in];
+    wire [31:0] old_word = (store_way == 2'b00) ? datas0_w :
+                           (store_way == 2'b01) ? datas1_w :
+                           (store_way == 2'b10) ? datas2_w :
+                                                  datas3_w;
 
     wire [31:0] masked_data = {
         i_req_mask[3] ? i_req_wdata[31:24] : old_word[31:24],
@@ -161,31 +236,16 @@ module cache (
         i_req_mask[0] ? i_req_wdata[7:0]   : old_word[7:0]
     };
 
-    wire [T - 1:0] miss_tag  = (miss_way == 2'b00) ? tags0[set_in] :
-                               (miss_way == 2'b01) ? tags1[set_in] :
-                               (miss_way == 2'b10) ? tags2[set_in] : tags3[set_in];
+    wire [T - 1:0] miss_tag  = (miss_way == 2'b00) ? tags0_w :
+                               (miss_way == 2'b01) ? tags1_w :
+                               (miss_way == 2'b10) ? tags2_w : tags3_w;
 
     wire [31:0] miss_addr = {miss_tag, set_in, wb_cnt, 2'b00};
 
-    wire [31:0] miss_data = (miss_way == 2'b00) ? datas0[set_in][wb_cnt] :
-                            (miss_way == 2'b01) ? datas1[set_in][wb_cnt] :
-                            (miss_way == 2'b10) ? datas2[set_in][wb_cnt] :
-                                                  datas3[set_in][wb_cnt];
-
-    reg           req_inc;
-    reg           resp_inc;
-    reg           wb_inc;
-    reg           assert_write_back;
-    reg           clear_write_back;
-    reg           write_enable_to_cache;
-    reg           push_level_only;
-    reg [    1:0] target_word;
-
-    reg [   31:0] next_data_0, next_data_1, next_data_2, next_data_3;
-    reg [T - 1:0] next_tag_0,  next_tag_1,  next_tag_2,  next_tag_3;
-    reg [    3:0] next_valid;
-    reg [    3:0] next_dirty;
-    reg [    1:0] next_level_0, next_level_1, next_level_2, next_pop_level;
+    wire [31:0] miss_data = (miss_way == 2'b00) ? datas0_wb_w :
+                            (miss_way == 2'b01) ? datas1_wb_w :
+                            (miss_way == 2'b10) ? datas2_wb_w :
+                                                  datas3_wb_w;
 
     reg [31:0] mem_addr_r;
     reg        mem_ren_r;
@@ -201,82 +261,7 @@ module cache (
     assign o_busy      = !i_rst && busy_r;
     assign o_res_rdata = res_rdata_r;
 
-    genvar g_idx;
-    generate
-        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_sets
-            always @(posedge i_clk) begin
-                if (i_rst) begin
-                    datas0[g_idx][0] <= 32'b0;
-                    datas0[g_idx][1] <= 32'b0;
-                    datas0[g_idx][2] <= 32'b0;
-                    datas0[g_idx][3] <= 32'b0;
-
-                    datas1[g_idx][0] <= 32'b0;
-                    datas1[g_idx][1] <= 32'b0;
-                    datas1[g_idx][2] <= 32'b0;
-                    datas1[g_idx][3] <= 32'b0;
-
-                    datas2[g_idx][0] <= 32'b0;
-                    datas2[g_idx][1] <= 32'b0;
-                    datas2[g_idx][2] <= 32'b0;
-                    datas2[g_idx][3] <= 32'b0;
-
-                    datas3[g_idx][0] <= 32'b0;
-                    datas3[g_idx][1] <= 32'b0;
-                    datas3[g_idx][2] <= 32'b0;
-                    datas3[g_idx][3] <= 32'b0;
-
-                    valid[g_idx]     <= 4'b0000;
-                    dirty[g_idx]     <= 4'b0000;
-                    level0[g_idx]    <= 2'b00;
-                    level1[g_idx]    <= 2'b01;
-                    level2[g_idx]    <= 2'b10;
-                    pop_level[g_idx] <= 2'b11;
-
-                    tags0[g_idx]     <= {T{1'b0}};
-                    tags1[g_idx]     <= {T{1'b0}};
-                    tags2[g_idx]     <= {T{1'b0}};
-                    tags3[g_idx]     <= {T{1'b0}};
-                end else if (write_enable_to_cache && (g_idx == set_in)) begin
-                    datas0[g_idx][0] <= (target_word == 2'b00) ? next_data_0 : datas0[g_idx][0];
-                    datas0[g_idx][1] <= (target_word == 2'b01) ? next_data_0 : datas0[g_idx][1];
-                    datas0[g_idx][2] <= (target_word == 2'b10) ? next_data_0 : datas0[g_idx][2];
-                    datas0[g_idx][3] <= (target_word == 2'b11) ? next_data_0 : datas0[g_idx][3];
-
-                    datas1[g_idx][0] <= (target_word == 2'b00) ? next_data_1 : datas1[g_idx][0];
-                    datas1[g_idx][1] <= (target_word == 2'b01) ? next_data_1 : datas1[g_idx][1];
-                    datas1[g_idx][2] <= (target_word == 2'b10) ? next_data_1 : datas1[g_idx][2];
-                    datas1[g_idx][3] <= (target_word == 2'b11) ? next_data_1 : datas1[g_idx][3];
-
-                    datas2[g_idx][0] <= (target_word == 2'b00) ? next_data_2 : datas2[g_idx][0];
-                    datas2[g_idx][1] <= (target_word == 2'b01) ? next_data_2 : datas2[g_idx][1];
-                    datas2[g_idx][2] <= (target_word == 2'b10) ? next_data_2 : datas2[g_idx][2];
-                    datas2[g_idx][3] <= (target_word == 2'b11) ? next_data_2 : datas2[g_idx][3];
-
-                    datas3[g_idx][0] <= (target_word == 2'b00) ? next_data_3 : datas3[g_idx][0];
-                    datas3[g_idx][1] <= (target_word == 2'b01) ? next_data_3 : datas3[g_idx][1];
-                    datas3[g_idx][2] <= (target_word == 2'b10) ? next_data_3 : datas3[g_idx][2];
-                    datas3[g_idx][3] <= (target_word == 2'b11) ? next_data_3 : datas3[g_idx][3];
-
-                    tags0[g_idx]     <= next_tag_0;
-                    tags1[g_idx]     <= next_tag_1;
-                    tags2[g_idx]     <= next_tag_2;
-                    tags3[g_idx]     <= next_tag_3;
-                    valid[g_idx]     <= next_valid;
-                    dirty[g_idx]     <= next_dirty;
-                    level0[g_idx]    <= next_level_0;
-                    level1[g_idx]    <= next_level_1;
-                    level2[g_idx]    <= next_level_2;
-                    pop_level[g_idx] <= next_pop_level;
-                end else if (push_level_only && (g_idx == set_in)) begin
-                    level0[g_idx]    <= next_level_0;
-                    level1[g_idx]    <= next_level_1;
-                    level2[g_idx]    <= next_level_2;
-                    pop_level[g_idx] <= next_pop_level;
-                end
-            end
-        end
-    endgenerate
+    wire capture_miss = (state == IDLE) && !post_miss_release && (i_req_ren || i_req_wen) && miss;
 
     always @(posedge i_clk) begin
         if (i_rst) begin
@@ -291,16 +276,11 @@ module cache (
         end else begin
             state <= next_state;
 
-            if (assert_write_back) begin
-                write_back_time <= 1'b1;
-            end else if (clear_write_back) begin
-                write_back_time <= 1'b0;
-            end
+            write_back_time <= assert_write_back ? 1'b1 :
+                               clear_write_back  ? 1'b0 : write_back_time;
 
-            if ((state == IDLE) && !post_miss_release && (i_req_ren || i_req_wen) && miss) begin
-                req_is_write <= i_req_wen;
-                miss_way     <= pop_way;
-            end
+            req_is_write <= capture_miss ? i_req_wen : req_is_write;
+            miss_way     <= capture_miss ? pop_way   : miss_way;
 
             post_miss_release <= (state == STORE_WORD) && !write_back_time && (next_state == IDLE);
 
@@ -322,15 +302,15 @@ module cache (
 
         target_word = (state == LOAD_CACHE) ? resp_cnt : offset_in;
 
-        next_data_0    = datas0[set_in][target_word];
-        next_data_1    = datas1[set_in][target_word];
-        next_data_2    = datas2[set_in][target_word];
-        next_data_3    = datas3[set_in][target_word];
+        next_data_0    = datas0_tw_w;
+        next_data_1    = datas1_tw_w;
+        next_data_2    = datas2_tw_w;
+        next_data_3    = datas3_tw_w;
 
-        next_tag_0     = tags0[set_in];
-        next_tag_1     = tags1[set_in];
-        next_tag_2     = tags2[set_in];
-        next_tag_3     = tags3[set_in];
+        next_tag_0     = tags0_w;
+        next_tag_1     = tags1_w;
+        next_tag_2     = tags2_w;
+        next_tag_3     = tags3_w;
 
         next_valid     = valid[set_in];
         next_dirty     = dirty[set_in];
@@ -340,10 +320,10 @@ module cache (
         next_pop_level = pop_level[set_in];
 
         busy_r      = 1'b0;
-        res_rdata_r = hit_way_0 ? datas0[set_in][offset_in] :
-                      hit_way_1 ? datas1[set_in][offset_in] :
-                      hit_way_2 ? datas2[set_in][offset_in] :
-                      hit_way_3 ? datas3[set_in][offset_in] : 32'b0;
+        res_rdata_r = hit_way_0 ? datas0_w :
+                      hit_way_1 ? datas1_w :
+                      hit_way_2 ? datas2_w :
+                      hit_way_3 ? datas3_w : 32'b0;
         mem_addr_r  = 32'b0;
         mem_ren_r   = 1'b0;
         mem_wen_r   = 1'b0;
@@ -370,10 +350,10 @@ module cache (
                         busy_r                = 1'b0;
                         write_enable_to_cache = 1'b1;
                         next_state            = IDLE;
-                        next_data_0    = hit_way_0 ? masked_data : datas0[set_in][offset_in];
-                        next_data_1    = hit_way_1 ? masked_data : datas1[set_in][offset_in];
-                        next_data_2    = hit_way_2 ? masked_data : datas2[set_in][offset_in];
-                        next_data_3    = hit_way_3 ? masked_data : datas3[set_in][offset_in];
+                        next_data_0    = hit_way_0 ? masked_data : datas0_w;
+                        next_data_1    = hit_way_1 ? masked_data : datas1_w;
+                        next_data_2    = hit_way_2 ? masked_data : datas2_w;
+                        next_data_3    = hit_way_3 ? masked_data : datas3_w;
                         next_dirty[0]  = hit_way_0 ? 1'b1 : dirty[set_in][0];
                         next_dirty[1]  = hit_way_1 ? 1'b1 : dirty[set_in][1];
                         next_dirty[2]  = hit_way_2 ? 1'b1 : dirty[set_in][2];
@@ -419,15 +399,15 @@ module cache (
                         resp_inc              = 1'b1;
                         write_enable_to_cache = 1'b1;
 
-                        next_data_0    = (miss_way == 2'b00) ? i_mem_rdata : datas0[set_in][target_word];
-                        next_data_1    = (miss_way == 2'b01) ? i_mem_rdata : datas1[set_in][target_word];
-                        next_data_2    = (miss_way == 2'b10) ? i_mem_rdata : datas2[set_in][target_word];
-                        next_data_3    = (miss_way == 2'b11) ? i_mem_rdata : datas3[set_in][target_word];
+                        next_data_0    = (miss_way == 2'b00) ? i_mem_rdata : datas0_tw_w;
+                        next_data_1    = (miss_way == 2'b01) ? i_mem_rdata : datas1_tw_w;
+                        next_data_2    = (miss_way == 2'b10) ? i_mem_rdata : datas2_tw_w;
+                        next_data_3    = (miss_way == 2'b11) ? i_mem_rdata : datas3_tw_w;
 
-                        next_tag_0     = (miss_way == 2'b00) ? tag_in : tags0[set_in];
-                        next_tag_1     = (miss_way == 2'b01) ? tag_in : tags1[set_in];
-                        next_tag_2     = (miss_way == 2'b10) ? tag_in : tags2[set_in];
-                        next_tag_3     = (miss_way == 2'b11) ? tag_in : tags3[set_in];
+                        next_tag_0     = (miss_way == 2'b00) ? tag_in : tags0_w;
+                        next_tag_1     = (miss_way == 2'b01) ? tag_in : tags1_w;
+                        next_tag_2     = (miss_way == 2'b10) ? tag_in : tags2_w;
+                        next_tag_3     = (miss_way == 2'b11) ? tag_in : tags3_w;
 
                         next_valid[0]  = (miss_way == 2'b00) ? resp_done : valid[set_in][0];
                         next_valid[1]  = (miss_way == 2'b01) ? resp_done : valid[set_in][1];
@@ -447,10 +427,10 @@ module cache (
                         busy_r      = !(resp_done && !req_is_write);
                         res_rdata_r = (resp_done && !req_is_write) ?
                                       ((offset_in == 2'b11) ? i_mem_rdata :
-                                       (miss_way == 2'b00)  ? datas0[set_in][offset_in] :
-                                       (miss_way == 2'b01)  ? datas1[set_in][offset_in] :
-                                       (miss_way == 2'b10)  ? datas2[set_in][offset_in] :
-                                                              datas3[set_in][offset_in]) : res_rdata_r;
+                                       (miss_way == 2'b00)  ? datas0_w :
+                                       (miss_way == 2'b01)  ? datas1_w :
+                                       (miss_way == 2'b10)  ? datas2_w :
+                                                              datas3_w) : res_rdata_r;
                         next_state  = resp_done ? (req_is_write ? STORE_WORD : IDLE) : LOAD_CACHE;
                     end
 
@@ -459,30 +439,35 @@ module cache (
                 endcase
             end
 
-           
             STORE_WORD: begin
                 busy_r = 1'b1;
 
-                case (write_back_time)
-                    1'b1: begin
-                        mem_wen_r   = i_mem_ready;
-                        mem_addr_r  = i_mem_ready ? miss_addr : 32'b0;
-                        mem_wdata_r = i_mem_ready ? miss_data : 32'b0;
-                        wb_inc      = i_mem_ready;
-
-                        if (i_mem_ready && wb_done) begin
-                            clear_write_back = 1'b1;
-                            next_state       = LOAD_CACHE;
-                        end
+                case ({write_back_time, i_mem_ready && wb_done})
+                    2'b10: begin
+                        mem_wen_r        = i_mem_ready;
+                        mem_addr_r       = i_mem_ready ? miss_addr : 32'b0;
+                        mem_wdata_r      = i_mem_ready ? miss_data : 32'b0;
+                        wb_inc           = i_mem_ready;
+                        clear_write_back = 1'b0;
+                        next_state       = STORE_WORD;
                     end
 
-                    1'b0: begin
+                    2'b11: begin
+                        mem_wen_r        = 1'b1;
+                        mem_addr_r       = miss_addr;
+                        mem_wdata_r      = miss_data;
+                        wb_inc           = 1'b1;
+                        clear_write_back = 1'b1;
+                        next_state       = LOAD_CACHE;
+                    end
+
+                    default: begin
                         write_enable_to_cache = 1'b1;
                         next_state            = IDLE;
-                        next_data_0    = (miss_way == 2'b00) ? masked_data : datas0[set_in][offset_in];
-                        next_data_1    = (miss_way == 2'b01) ? masked_data : datas1[set_in][offset_in];
-                        next_data_2    = (miss_way == 2'b10) ? masked_data : datas2[set_in][offset_in];
-                        next_data_3    = (miss_way == 2'b11) ? masked_data : datas3[set_in][offset_in];
+                        next_data_0    = (miss_way == 2'b00) ? masked_data : datas0_w;
+                        next_data_1    = (miss_way == 2'b01) ? masked_data : datas1_w;
+                        next_data_2    = (miss_way == 2'b10) ? masked_data : datas2_w;
+                        next_data_3    = (miss_way == 2'b11) ? masked_data : datas3_w;
                         next_dirty[0]  = (miss_way == 2'b00) ? 1'b1 : dirty[set_in][0];
                         next_dirty[1]  = (miss_way == 2'b01) ? 1'b1 : dirty[set_in][1];
                         next_dirty[2]  = (miss_way == 2'b10) ? 1'b1 : dirty[set_in][2];
