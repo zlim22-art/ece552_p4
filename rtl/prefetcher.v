@@ -35,3 +35,47 @@
 //Instantiate cache here as well
 
 // endmodule
+
+//if there is a redirect, then you change pc to correct target pc
+//And if there is no redirect, then you change it to pc+4
+
+module prefetcher(
+    input  wire        i_clk,
+    input  wire        i_rst,
+    
+    input  wire        i_mem_ready,
+    input  wire        i_mem_valid,
+    input  wire [31:0] i_mem_rdata,
+    input  wire [31:0] o_mem_addr,
+    input  wire        o_mem_ren,
+    //instruction cache does not need write write signals
+
+
+    input  wire        o_busy,
+    input  wire [31:0] o_res_rdata,
+    
+    output wire         o_if_valid,
+    output wire [31:0]  o_if_pc,
+    output wire [31:0]  o_if_inst,
+    output wire         i_if_ready
+
+);
+
+always @(posedge i_clk or negedge i_rst) begin
+    if (!i_rst) begin
+        // Reset logic
+    end else begin
+        // Prefetching logic
+        if (o_busy) begin
+            // Handle busy state
+        end else if (i_mem_valid) begin
+            // Handle valid memory response
+            i_if_ready <= 1'b1;
+            o_if_valid <= 1'b1;
+        end else begin
+            // Handle idle state
+            i_if_ready <= 1'b0;
+            o_if_valid <= 1'b0;
+        end
+    end
+end
