@@ -3,3 +3,5 @@ work
 *.mem
 work/*
 work/work/_*
+tag_reports/*.csv
+tag_reports/base_no_optimizations.csv
