@@ -36,7 +36,6 @@ module victim_cache #(
     localparam       CASE_EVICT_WAY1 = 1'b1;
     localparam       CASE_EVICT_WAY0 = 1'b0;
 
-    // Unpacked memory arrays for cache line data (unreset so synthesis infers RAM, not flip-flops)
     reg [127:0]     data0_mem  [0:SETS-1];
     reg [127:0]     data1_mem  [0:SETS-1];
     reg [TAG_W-1:0] tags0      [SETS-1:0];
