@@ -350,7 +350,7 @@ module hart #(
         .pc_plus4(pc_plus4)
     );
 
-    cache cache_data (
+    data_cache data_cache (
         .i_clk(i_clk), .i_rst(i_rst),
         .i_mem_ready(i_dmem_ready), .i_mem_valid(i_dmem_valid),
         .o_mem_addr(o_dmem_addr), .o_mem_ren(o_dmem_ren),
