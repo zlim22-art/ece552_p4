@@ -1,9 +1,9 @@
 `default_nettype none
 
 module victim_cache #(
-    parameter integer SETS       = 4,
-    parameter integer SET_W      = 2,
-    parameter integer TAG_W      = 26,
+    parameter integer SETS       = 8,
+    parameter integer SET_W      = 3,
+    parameter integer TAG_W      = 25,
     parameter integer FULL_TAG_W = TAG_W + SET_W,
     parameter integer WORDS      = 4,
     parameter integer WORD_W     = 2
@@ -45,10 +45,10 @@ module victim_cache #(
     reg [1:0]       dirty      [SETS-1:0];
     reg             nru        [SETS-1:0];
 
-    wire [TAG_W-1:0] tag_in       = i_req_addr[31:6];
-    wire [SET_W-1:0] set_in       = i_req_addr[5:4];
-    wire [TAG_W-1:0] evict_tag_in = i_evict_addr[31:6];
-    wire [SET_W-1:0] evict_set_in = i_evict_addr[5:4];
+    wire [TAG_W-1:0] tag_in       = i_req_addr[31:7];
+    wire [SET_W-1:0] set_in       = i_req_addr[6:4];
+    wire [TAG_W-1:0] evict_tag_in = i_evict_addr[31:7];
+    wire [SET_W-1:0] evict_set_in = i_evict_addr[6:4];
     wire             evict_way    = nru[evict_set_in];
 
     wire           way0_hit     = valid[set_in][0] && (tags0[set_in] == tag_in);
@@ -67,11 +67,11 @@ module victim_cache #(
     wire [1:0]     evict_set_dirty = dirty[evict_set_in];
     wire           evict_set_nru   = nru[evict_set_in];
 
-    reg [1:0]      sel_next_valid;
-    reg [1:0]      sel_next_dirty;
-    reg            sel_next_nru;
+    reg [1:0]       sel_next_valid;
+    reg [1:0]       sel_next_dirty;
+    reg             sel_next_nru;
     reg [SET_W-1:0] active_set;
-    reg            state_we;
+    reg             state_we;
 
     genvar g;
     generate
