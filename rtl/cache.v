@@ -1,6 +1,6 @@
 `default_nettype none
 
-module cache (
+module data_cache (
     // Global clock.
     input  wire        i_clk,
     // Synchronous active-high reset.
