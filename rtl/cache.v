@@ -64,7 +64,7 @@ module data_cache (
     // the mask should be written into the cache (and to backing memory
     // on writeback).
     input  wire [31:0] i_req_wdata,
-    // THe 32-bit data word read from memory on a read request.
+    // The 32-bit data word read from memory on a read request.
     output wire [31:0] o_res_rdata
 );
     // 16 sets * 4 ways per set * 16 bytes per way = 1K cache
@@ -107,11 +107,10 @@ module data_cache (
     reg [1:0] vc_valid [DEPTH - 1:0];
     reg       vc_nru   [DEPTH - 1:0];
 
-    localparam [3:0]
-        IDLE       = 4'b0001,
-        LOAD_CACHE = 4'b0010,
-        STORE_WORD = 4'b0100,
-        WB_MEM     = 4'b1000;
+    localparam [2:0]
+        IDLE       = 3'b001,
+        LOAD_CACHE = 3'b010,
+        STORE_WORD = 3'b100;
 
     // {ren, wen, hit, vc_hit}
     localparam [3:0]
@@ -122,7 +121,7 @@ module data_cache (
         REQ_READ_MISS     = 4'b1000,
         REQ_WRITE_MISS    = 4'b0100;
 
-    reg [3:0] state, next_state;
+    reg [2:0] state, next_state;
     reg [2:0] req_cnt;
     reg [1:0] resp_cnt;
     reg [1:0] wb_cnt;
@@ -162,10 +161,6 @@ module data_cache (
     wire [31:0]    datas1_w    = datas1[set_in][offset_in];
     wire [31:0]    datas2_w    = datas2[set_in][offset_in];
     wire [31:0]    datas3_w    = datas3[set_in][offset_in];
-    wire [31:0]    datas0_wb_w = datas0[set_in][wb_cnt];
-    wire [31:0]    datas1_wb_w = datas1[set_in][wb_cnt];
-    wire [31:0]    datas2_wb_w = datas2[set_in][wb_cnt];
-    wire [31:0]    datas3_wb_w = datas3[set_in][wb_cnt];
     wire [31:0]    datas0_tw_w = datas0[set_in][target_word];
     wire [31:0]    datas1_tw_w = datas1[set_in][target_word];
     wire [31:0]    datas2_tw_w = datas2[set_in][target_word];
@@ -245,6 +240,10 @@ module data_cache (
         i_req_mask[1] ? i_req_wdata[15:8]  : write_base_word[15:8],
         i_req_mask[0] ? i_req_wdata[7:0]   : write_base_word[7:0]
     };
+
+    wire [T - 1:0] miss_tag = (miss_way == 2'b00) ? tags0_w :
+                              (miss_way == 2'b01) ? tags1_w :
+                              (miss_way == 2'b10) ? tags2_w : tags3_w;
 
     // Victim cache eviction signals (driven by latched vc_target_way during writeback)
     wire [T - 1:0] vc_eviction_tag   = (vc_target_way == 1'b0) ? vc_tags0_w : vc_tags1_w;
