@@ -2,18 +2,20 @@ module decode (
     input wire clk,
     input wire rst_n,
     input wire [31:0] instruction,
-    input wire [31:0] pc,
+    input wire [31:0] pc_curr,
+    output wire [31:0] pc_nxt,
+    output wire redirect,
+
     input wire ex_id_forwarding_rs1,
     input wire ex_id_forwarding_rs2,
     input wire [31:0] ex_id_forwarding_data,
+
     input wire [4:0]  write_dad_addrs,     // Write-back destination register address
     input wire [31:0] wb_load_rslt,        // Write-back data
     input wire wb_write_enable,     // Register write enable
     output wire [31:0] rs1_data,
     output wire [31:0] rs2_data,
     output wire [31:0] imm,
-    output wire [31:0] next_pc,
-    output wire redirect,
     output wire [5:0] flag,
     output wire is_rtype,
     output wire is_itype_alu,
@@ -76,8 +78,8 @@ module decode (
         .i_rd_waddr (write_dad_addrs),    
         .i_rd_wdata (wb_load_rslt),       
         .i_rd_wen (wb_write_enable),    
-        .o_rs1_rdata (rf_rs1_data),
-        .o_rs2_rdata (rf_rs2_data)
+        .o_rs1_rdata (rf_rs1_data), 
+        .o_rs2_rdata (rf_rs2_data)  
     );
 
     assign rs1_addr = instruction[19:15];
@@ -85,20 +87,6 @@ module decode (
     assign rd_addr = instruction[11:7];
     assign rs1_data = ex_id_forwarding_rs1 ? ex_id_forwarding_data : rf_rs1_data;
     assign rs2_data = ex_id_forwarding_rs2 ? ex_id_forwarding_data : rf_rs2_data;
-    pc_cntrl pc_cntrl_inst (
-        .functionselect(instruction[14:12]),
-        .jmp_flag(is_jal),
-        .jalr_flag(is_jalr),
-        .branchStatus(is_branch),
-        .ebreak_flag(is_ebreak),
-        .pc_curr(pc),
-        .imm_j(imm),
-        .imm_b(imm),
-        .rs1_data(rs1_data),
-        .rs2_data(rs2_data),
-        .pc_nxt(next_pc),
-        .redirect(redirect)
-    );
 
     // assigning ebreak address and checking if instruction is invalid
     assign is_ebreak = (instruction == 32'h00100073);
@@ -119,5 +107,22 @@ module decode (
         is_ebreak,           // [1]
         invalid_instruction  // [0]
     };
+
+    // Resolve control flow using register-file operands after dependency stalls.
+    pc_cntrl pc_cntrl_id (
+        .functionselect(instruction[14:12]), 
+        .jmp_flag(is_jal),
+        .jalr_flag(is_jalr), 
+        .branchStatus(is_branch), 
+        .ebreak_flag(is_ebreak),
+        .rs1_data(rs1_data), 
+        .rs2_data(rs2_data),
+        .pc_curr(pc_curr), 
+        .imm_j(imm), 
+        .imm_b(imm), 
+        .imm_i(imm),
+        .pc_nxt(pc_nxt), 
+        .redirect(redirect)
+    );
 
 endmodule

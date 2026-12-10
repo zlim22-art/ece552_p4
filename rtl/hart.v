@@ -211,7 +211,6 @@ module hart #(
     wire [31:0] alu_result;
     wire alu_eq, alu_slt, alu_n, alu_z, alu_v, alu_c;
 
-    wire [31:0] id_next_pc;
     wire [31:0] ex_next_pc;
     wire [31:0] ex_pc;
     wire [31:0] ex_inst;
@@ -242,11 +241,8 @@ module hart #(
     wire ex_is_ebreak;
     wire ex_invalid_instruction;
     wire id_redirect_raw;
+    wire [31:0] id_next_pc;
     wire id_redirect;
-    wire id_resolve_hazard;
-    wire ex_id_forwarding_rs1;
-    wire ex_id_forwarding_rs2;
-    wire [31:0] ex_id_forwarding_data;
     wire [10:0] ex_inst_vector;
 
     // memory 
@@ -337,6 +333,18 @@ module hart #(
     wire [31:0] icache_addr, dcache_rdata;
     wire mem_wait;
 
+    // pc control to decode signals
+    wire id_control;
+    wire id_control_wait;
+    wire id_ex_match1, id_ex_match2;
+    wire id_mem_match1, id_mem_match2;
+    wire id_wb_match1, id_wb_match2;
+
+    wire [31:0] mem_rd_data;
+    wire ex_id_forwarding_rs1, ex_id_forwarding_rs2;
+    wire [31:0] ex_id_forwarding_data;
+    wire id_resolve_hazard;
+
     // first we fetch
     fetch #(
         .RESET_ADDR(RESET_ADDR)
@@ -419,24 +427,43 @@ module hart #(
         .buffer_full(ifid_buffer_full)
     );
 
-    // after first pipe, we decode to find out what the instruction is
+    // stall branches and JALR until all required operands are in the RF.
+    // assign id_control = id_valid && (is_branch || is_jalr);
 
+    // assign id_ex_match1 = ex_regwrite && (ex_rd_addr == id_rs1_addr);
+    // assign id_ex_match2 = ex_regwrite && (ex_rd_addr == id_rs2_addr);
+    // assign id_mem_match1 = mem_regwrite && (mem_rd_addr == id_rs1_addr);
+    // assign id_mem_match2 = mem_regwrite && (mem_rd_addr == id_rs2_addr);
+    // assign id_wb_match1 = wb_regwrite && (wb_rd_addr == id_rs1_addr);
+    // assign id_wb_match2 = wb_regwrite && (wb_rd_addr == id_rs2_addr);
+
+    // assign id_control_wait = id_control && (
+    //     (id_ex_match1 && !ex_id_forwarding_rs1) ||
+    //     (!id_ex_match1 && (id_mem_match1 || id_wb_match1)) ||
+    //     (is_branch && ((id_ex_match2 && !ex_id_forwarding_rs2) || (!id_ex_match2 && (id_mem_match2 || id_wb_match2))))
+    // );
+
+    assign id_redirect = id_valid && id_redirect_raw && !id_resolve_hazard && !mem_wait;
+
+    // after first pipe, we decode to find out what the instruction is
     decode decode_inst (
         .clk(i_clk),
         .rst_n(~i_rst),
         .instruction(id_inst),
-        .pc(id_pc),
+        .pc_curr(id_pc),
+        .pc_nxt(id_next_pc),
+        .redirect(id_redirect_raw),
+
         .ex_id_forwarding_rs1(ex_id_forwarding_rs1),
         .ex_id_forwarding_rs2(ex_id_forwarding_rs2),
         .ex_id_forwarding_data(ex_id_forwarding_data),
+
         .write_dad_addrs(wb_rd_addr),
         .wb_load_rslt(wb_rd_data),
         .wb_write_enable(wb_regwrite),
         .rs1_data(rs1_data),
         .rs2_data(rs2_data),
         .imm(imm),
-        .next_pc(id_next_pc),
-        .redirect(id_redirect_raw),
         .flag(id_flags),
         .is_rtype(is_rtype),
         .is_itype_alu(is_itype_alu),
@@ -458,6 +485,7 @@ module hart #(
         .rd_addr(id_rd_addr),
         .inst_vector(id_inst_vector)
     );
+
     // after decoding, we enter decode pipe where stalling or flushing can occur
     id_ex_pipeline id_ex_inst (
         .id_inst_vector(id_inst_vector),
@@ -532,9 +560,14 @@ module hart #(
         .is_auipc(ex_is_auipc),
         .flag(ex_flag),
         .pc(ex_pc),
+        //.instruction(ex_inst),
         .rs1_data(forwarded_rs1),
         .rs2_data(forwarded_rs2),
         .imm(ex_imm),
+        //.is_jal(ex_is_jal),
+        //.is_jalr(ex_is_jalr),
+        //.is_branch(ex_is_branch),
+        //.is_ebreak(ex_is_ebreak),
         .alu_result(alu_result),
         .alu_eq(alu_eq),
         .alu_slt(alu_slt),
@@ -543,9 +576,6 @@ module hart #(
         .alu_v(alu_v),
         .alu_c(alu_c)
     );
-
-    assign id_redirect = id_valid && id_redirect_raw &&
-                         !id_resolve_hazard && !mem_wait;
 
     assign ex_regwrite =
         ex_valid &&
@@ -561,7 +591,7 @@ module hart #(
 
     assign ex_id_forwarding_data = ex_is_lui ? ex_imm :
                                    (ex_is_jal || ex_is_jalr) ?
-                                       ex_pc + 32'd4 :
+                                    ex_pc + 32'd4 :
                                    alu_result;
 
     // data used for ex-ex forwarding right after ex/mem pipe
@@ -717,6 +747,13 @@ module hart #(
         .o_dmem_wen(dmem_wen_wire),
         .memory_misaligned(memory_misaligned)
     );
+
+    assign mem_rd_data =
+        mem_is_lui ? mem_imm :
+        (mem_is_jal || mem_is_jalr) ?
+            (mem_pc + 32'd4) :
+        mem_is_load ? load_data :
+        mem_alu_result;
     
     // after memory access, we enter final pipe into write back stage
     mem_wb_pipline mem_wb_inst (
@@ -751,6 +788,7 @@ module hart #(
         .mem_dmem_mask(dmem_mask_wire),
         .mem_dmem_wdata(dmem_wdata_wire),
         .mem_dmem_rdata(dcache_rdata),
+        .mem_rd_data(mem_rd_data),
 
         .wb_mem_pc(wb_mem_pc),
         .wb_pc_rslt(wb_pc_rslt),
@@ -778,6 +816,7 @@ module hart #(
         .wb_dmem_wdata(wb_dmem_wdata),
         .wb_dmem_rdata(wb_dmem_rdata),
         .wb_inst_vector(wb_inst_vector),
+        .wb_rd_data(wb_rd_data),
 
         .flush(clear_mem_wb),
         .stall(stall_mem_wb)
@@ -846,15 +885,16 @@ module hart #(
         .mem_ex_forwarding_rs2(mem_ex_forwarding_rs2),
         .ex_id_forwarding_rs1(ex_id_forwarding_rs1),
         .ex_id_forwarding_rs2(ex_id_forwarding_rs2),
+
         .id_resolve_hazard(id_resolve_hazard)
     );
 
-    assign wb_rd_data =
-        wb_is_lui ? wb_imm :
-        (wb_is_jal || wb_is_jalr) ?
-            (wb_mem_pc + 32'd4) :
-        wb_is_load ? wb_load_rslt :
-        wb_alu_result;
+    // assign wb_rd_data =
+    //     wb_is_lui ? wb_imm :
+    //     (wb_is_jal || wb_is_jalr) ?
+    //         (wb_mem_pc + 32'd4) :
+    //     wb_is_load ? wb_load_rslt :
+    //     wb_alu_result;
 
     assign wb_rd_addr = wb_write_dad_addrs;
 

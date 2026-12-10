@@ -1,3 +1,4 @@
+
 module hazard_forward_ctrl(
     // Source register addresses from the ID stage
     input wire [4:0] id_rs1_addr,
@@ -63,14 +64,15 @@ module hazard_forward_ctrl(
     output wire clear_mem_wb,
     output wire o_trap,
 
-
     output wire ex_ex_forwarding_rs1,
     output wire ex_ex_forwarding_rs2,
 
     output wire mem_ex_forwarding_rs1,
     output wire mem_ex_forwarding_rs2,
+
     output wire ex_id_forwarding_rs1,
     output wire ex_id_forwarding_rs2,
+
     output wire id_resolve_hazard
 
     // output wire mem_ex_forwarding_rs1_load_rslt,
@@ -85,8 +87,8 @@ module hazard_forward_ctrl(
     // output wire mismatch_rs22
     );
 wire mem_ex_forwarding;
-wire uses_rs1;
-wire uses_rs2;
+wire id_uses_rs1;
+wire id_uses_rs2;
 wire ex_uses_rs1;
 wire ex_uses_rs2;
 wire mem_uses_rs1;
@@ -108,19 +110,20 @@ wire reading_from_memory;
 wire writing_to_memory;
 
 wire instructions_after_load;
+
 wire id_resolves_pc;
 wire id_resolve_ex_rs1;
 wire id_resolve_ex_rs2;
+wire id_resolve_ex_hazard;
 wire id_resolve_mem_rs1;
 wire id_resolve_mem_rs2;
-wire id_resolve_ex_hazard;
 wire id_resolve_mem_hazard;
 
 // Whether the current instruction in ID uses rs1 or rs2 
-assign uses_rs1 = valid_id && (id_inst_vector[10] || id_inst_vector[9] || id_inst_vector[8] || 
+assign id_uses_rs1 = valid_id && (id_inst_vector[10] || id_inst_vector[9] || id_inst_vector[8] || 
                                id_inst_vector[7]  || id_inst_vector[6] || id_inst_vector[4]);
 
-assign uses_rs2 = valid_id && (id_inst_vector[10] || id_inst_vector[7] || id_inst_vector[6]);
+assign id_uses_rs2 = valid_id && (id_inst_vector[10] || id_inst_vector[7] || id_inst_vector[6]);
 
 // Whether the current insuction  the exucute stage  uses rs1 or rs2 
 assign ex_uses_rs1 = valid_ex && (ex_inst_vector[10] || ex_inst_vector[9] || ex_inst_vector[8] || 
@@ -149,8 +152,8 @@ assign wb_writes_rd  = valid_wb && (wb_inst_vector[10] || wb_inst_vector[9] || w
 
 // RAW hazard detection in EX, MEM, and WB stages
 assign RAW_hazzard_id_ex = ex_writes_rd && (ex_rd_addr != 5'd0) &&
-                            ((uses_rs1 && (id_rs1_addr == ex_rd_addr)) ||
-                            (uses_rs2 && (id_rs2_addr == ex_rd_addr)));
+                            ((id_uses_rs1 && (id_rs1_addr == ex_rd_addr)) ||
+                            (id_uses_rs2 && (id_rs2_addr == ex_rd_addr)));
 
 assign RAW_hazzard_id_mem = mem_writes_rd && (mem_rd_addr != 5'd0) &&
                             ((mem_uses_rs1 && (id_rs1_addr == mem_rd_addr)) || 
@@ -174,25 +177,24 @@ assign RAW_hazzard_mem_ex = ex_writes_rd && (ex_rd_addr != 5'd0) &&
 //                              (uses_rs2 && (rs2_addr == wb_rd_addr)));
 
 assign RAW_hazzard = RAW_hazzard_id_ex || RAW_hazzard_id_mem || RAW_hazzard_mem_ex;
+
 assign id_resolves_pc = valid_id && (id_inst_vector[6] || id_inst_vector[4]);
 assign id_resolve_ex_rs1 = ex_writes_rd && (ex_rd_addr != 5'd0) &&
-                           uses_rs1 && (id_rs1_addr == ex_rd_addr);
+                           id_uses_rs1 && (id_rs1_addr == ex_rd_addr);
 assign id_resolve_ex_rs2 = ex_writes_rd && (ex_rd_addr != 5'd0) &&
-                           uses_rs2 && (id_rs2_addr == ex_rd_addr);
+                           id_uses_rs2 && (id_rs2_addr == ex_rd_addr);
 assign id_resolve_ex_hazard = id_resolve_ex_rs1 || id_resolve_ex_rs2;
 assign id_resolve_mem_rs1 = mem_writes_rd && (mem_rd_addr != 5'd0) &&
-                            uses_rs1 && (id_rs1_addr == mem_rd_addr) &&
+                            id_uses_rs1 && (id_rs1_addr == mem_rd_addr) &&
                             !id_resolve_ex_rs1;
 assign id_resolve_mem_rs2 = mem_writes_rd && (mem_rd_addr != 5'd0) &&
-                            uses_rs2 && (id_rs2_addr == mem_rd_addr) &&
+                            id_uses_rs2 && (id_rs2_addr == mem_rd_addr) &&
                             !id_resolve_ex_rs2;
 assign id_resolve_mem_hazard = id_resolve_mem_rs1 || id_resolve_mem_rs2;
-assign ex_id_forwarding_rs1 = id_resolves_pc && id_resolve_ex_rs1 && !ex_is_load;
-assign ex_id_forwarding_rs2 = id_resolves_pc && id_resolve_ex_rs2 && !ex_is_load;
+
 assign id_resolve_hazard = id_resolves_pc &&
                            ((id_resolve_ex_hazard && ex_is_load) ||
                             id_resolve_mem_hazard);
-
     // assign inst_vector = {
     //     is_rtype,            // [10]
     //     is_itype_alu,        // [9]
@@ -242,8 +244,8 @@ assign mem_hazard_base = (id_inst_vector[8] || id_inst_vector[7]) && (
 
 // stall if load is detected
 assign instructions_after_load = valid_id && valid_ex && ex_inst_vector[8] &&
-                                    (ex_rd_addr != 5'd0) && ((uses_rs1 && (id_rs1_addr == ex_rd_addr)) ||
-                                    (uses_rs2 && (id_rs2_addr == ex_rd_addr)));
+                                    (ex_rd_addr != 5'd0) && ((id_uses_rs1 && (id_rs1_addr == ex_rd_addr)) ||
+                                    (id_uses_rs2 && (id_rs2_addr == ex_rd_addr)));
 
 // // Mem-ex forwarding 
 // // Loading into a destination register and the store is storing form the mems destiation resigters as the store data 
@@ -268,13 +270,14 @@ wire arith_arith_ex_ex_forwarding = RAW_hazzard_id_ex && (ex_inst_vector[10] || 
 assign mem_hazard= instructions_after_load;
 assign pc_hazzard = valid_id && id_redirect;
 
-// Stall IF/ID and freeze PC on Load-Use hazard 
-// assign freeze_pc    = mem_hazard || id_resolve_hazard; --> unused line
+// stall IF/ID and freeze PC on Load-Use hazard 
+// assign freeze_pc    = mem_hazard;
 assign stall_if_id  = mem_hazard || id_resolve_hazard || mem_wait;
 assign stall_id_ex  = mem_wait;
 assign stall_ex_mem = mem_wait;
 assign stall_mem_wb = 1'b0;
 
+// flush ID/EX when stalling  or on correcting a mispredicted branch or jump
 assign clear_if_id  = pc_hazzard;
 assign clear_id_ex = !mem_wait && (mem_hazard || id_resolve_hazard);
 assign clear_ex_mem = 1'b0;
@@ -302,6 +305,12 @@ assign mem_ex_forwarding_rs1 = valid_ex && valid_wb && wb_writes_rd &&
 
 assign mem_ex_forwarding_rs2 = valid_ex && valid_wb && wb_writes_rd &&
                             (wb_rd_addr != 5'b0) && (wb_rd_addr == ex_rs2_addr) && ex_uses_rs2;
+
+assign ex_id_forwarding_rs1 = valid_id && valid_ex && ex_writes_rd && !ex_inst_vector[8] &&
+                            (ex_rd_addr != 5'b0) && (ex_rd_addr == id_rs1_addr) && id_uses_rs1;
+
+assign ex_id_forwarding_rs2 = valid_id && valid_ex && ex_writes_rd && !ex_inst_vector[8] &&
+                            (ex_rd_addr != 5'b0) && (ex_rd_addr == id_rs2_addr) && id_uses_rs2;
 
 // assign mem_ex_forwarding_rs1_load_rslt_rs1 = 
 // assign mem_ex_forwarding_rs1_load_rslt_rs2 =
