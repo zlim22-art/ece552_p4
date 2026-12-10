@@ -349,9 +349,16 @@ module hart #(
     wire ex_id_forwarding_rs1, ex_id_forwarding_rs2;
     wire [31:0] ex_id_forwarding_data;
     wire id_resolve_hazard;
+    wire id_resolve_hazard;
+
+    wire mem_id_forwarding_rs1;
+    wire mem_id_forwarding_rs2;
 
     wire [31:0] id_pc4, ex_pc4, mem_pc4, wb_pc4;
     wire [31:0] mem_rslt_data, ex_rslt_data;
+
+
+
 
     // first we fetch
     fetch #(
@@ -444,7 +451,7 @@ module hart #(
         (id_next_pc != id_predicted_next_pc);
 
     // after first pipe, we decode to find out what the instruction is
-    decode decode_inst (
+   decode decode_inst (
         .clk(i_clk),
         .rst_n(~i_rst),
         .instruction(id_inst),
@@ -456,6 +463,10 @@ module hart #(
         .ex_id_forwarding_rs1(ex_id_forwarding_rs1),
         .ex_id_forwarding_rs2(ex_id_forwarding_rs2),
         .ex_id_forwarding_data(ex_id_forwarding_data),
+
+        .mem_id_forwarding_rs1(mem_id_forwarding_rs1),
+        .mem_id_forwarding_rs2(mem_id_forwarding_rs2),
+        .mem_id_forwarding_data(mem_rd_data),
 
         .write_dad_addrs(wb_rd_addr),
         .wb_load_rslt(wb_rd_data),
@@ -823,7 +834,7 @@ module hart #(
     
     assign valid_id = id_valid;
 
-    // this is to handle RAW hazards and branch control hazards
+   // this is to handle RAW hazards and branch control hazards
     hazard_forward_ctrl hazard_fw_inst (
         // from id stage
         .id_rs1_addr(id_rs1_addr),
@@ -864,7 +875,7 @@ module hart #(
         .valid_wb(wb_valid),
         .mem_wb_flgs(mem_wb_flgs),
         .wb_rd_addr(wb_rd_addr),
-        
+
         // control signals
         .freeze_pc(freeze_pc),
         .stall_ex_mem(stall_ex_mem),
@@ -884,6 +895,8 @@ module hart #(
         .mem_ex_forwarding_rs2(mem_ex_forwarding_rs2),
         .ex_id_forwarding_rs1(ex_id_forwarding_rs1),
         .ex_id_forwarding_rs2(ex_id_forwarding_rs2),
+        .mem_id_forwarding_rs1(mem_id_forwarding_rs1),
+        .mem_id_forwarding_rs2(mem_id_forwarding_rs2),
 
         .id_resolve_hazard(id_resolve_hazard)
     );
