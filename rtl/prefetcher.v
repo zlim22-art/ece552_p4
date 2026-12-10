@@ -17,91 +17,92 @@ module prefetcher #(
     output wire [31:0] instruction_pc,
     output wire [31:0] instruction_data
 );
+    localparam QUEUE_DEPTH = 4;
+
+    reg [31:0] pc_buffer [0:QUEUE_DEPTH-1];
+    reg [31:0] data_buffer [0:QUEUE_DEPTH-1];
     reg [31:0] fill_pc;
     reg [31:0] restart_pc;
     reg [31:0] outstanding_pc;
-    reg [31:0] slot_pc;
-    reg [31:0] slot_data;
-    reg slot_valid;
+    reg [1:0] read_pointer;
+    reg [1:0] write_pointer;
+    reg [2:0] queue_count;
     reg outstanding;
     reg discard;
 
-    wire [31:0] request_pc;
+    wire pop;
     wire cache_response_hit;
     wire cache_response_miss;
     wire cache_response;
-    wire response_for_next;
+    wire predicted_redirect;
     wire [31:0] response_pc;
 
-    assign request_pc = slot_valid && slot_taken ?
-                        predicted_next_pc : fill_pc;
-    assign cache_ren = rst_n && !redirect && !outstanding && !discard &&
-                       (!slot_valid || slot_taken);
-    assign cache_addr = outstanding ? outstanding_pc : request_pc;
+    assign pop = slot_taken && instruction_valid;
+    assign predicted_redirect = pop &&
+                                (predicted_next_pc !=
+                                 (instruction_pc + 32'd4));
+
+    assign cache_ren = rst_n && !redirect && !predicted_redirect &&
+                       !outstanding && !discard &&
+                       (queue_count < 3'd4);
+    assign cache_addr = outstanding ? outstanding_pc : fill_pc;
 
     assign cache_response_hit = cache_ren && !cache_busy;
     assign cache_response_miss = outstanding && !cache_busy && !discard;
     assign cache_response = cache_response_hit || cache_response_miss;
-    assign response_for_next = slot_valid && slot_taken && !outstanding;
-    assign response_pc = outstanding ? outstanding_pc : request_pc;
+    assign response_pc = outstanding ? outstanding_pc : fill_pc;
 
-    assign instruction_valid = rst_n && !redirect &&
-                               (slot_valid || cache_response);
-    assign instruction_pc = slot_valid ? slot_pc : response_pc;
-    assign instruction_data = slot_valid ? slot_data : cache_rdata;
+    assign instruction_valid = rst_n && !redirect && (queue_count != 3'b000);
+    assign instruction_pc = pc_buffer[read_pointer];
+    assign instruction_data = data_buffer[read_pointer];
 
     always @(posedge clk) begin
         if (!rst_n) begin
             fill_pc <= RESET_ADDR;
             restart_pc <= RESET_ADDR;
             outstanding_pc <= RESET_ADDR;
-            slot_pc <= 32'b0;
-            slot_data <= 32'b0;
-            slot_valid <= 1'b0;
+            read_pointer <= 2'b00;
+            write_pointer <= 2'b00;
+            queue_count <= 3'b000;
             outstanding <= 1'b0;
             discard <= 1'b0;
-        end else if (redirect) begin
-            slot_valid <= 1'b0;
-            restart_pc <= redirect_pc;
+        end else if (redirect || predicted_redirect) begin
+            read_pointer <= 2'b00;
+            write_pointer <= 2'b00;
+            queue_count <= 3'b000;
+            restart_pc <= redirect ? redirect_pc : predicted_next_pc;
             if (outstanding && cache_busy) begin
                 discard <= 1'b1;
             end else begin
                 outstanding <= 1'b0;
                 discard <= 1'b0;
-                fill_pc <= redirect_pc;
-            end
-        end else if (cache_response) begin
-            outstanding <= 1'b0;
-            discard <= 1'b0;
-            if (response_for_next) begin
-                slot_valid <= 1'b1;
-                slot_pc <= response_pc;
-                slot_data <= cache_rdata;
-                fill_pc <= response_pc;
-            end else if (slot_taken) begin
-                slot_valid <= 1'b0;
-                fill_pc <= predicted_next_pc;
-            end else begin
-                slot_valid <= 1'b1;
-                slot_pc <= response_pc;
-                slot_data <= cache_rdata;
-                fill_pc <= response_pc;
-            end
-        end else if (cache_ren && cache_busy) begin
-            outstanding <= 1'b1;
-            outstanding_pc <= request_pc;
-            if (slot_taken) begin
-                slot_valid <= 1'b0;
-                fill_pc <= predicted_next_pc;
+                fill_pc <= redirect ? redirect_pc : predicted_next_pc;
             end
         end else if (outstanding && !cache_busy && discard) begin
             outstanding <= 1'b0;
             discard <= 1'b0;
-            slot_valid <= 1'b0;
             fill_pc <= restart_pc;
-        end else if (slot_taken) begin
-            slot_valid <= 1'b0;
-            fill_pc <= predicted_next_pc;
+        end else begin
+            if (cache_response) begin
+                outstanding <= 1'b0;
+                discard <= 1'b0;
+                fill_pc <= response_pc + 32'd4;
+                pc_buffer[write_pointer] <= response_pc;
+                data_buffer[write_pointer] <= cache_rdata;
+                write_pointer <= write_pointer + 2'b01;
+            end else if (cache_ren && cache_busy) begin
+                outstanding <= 1'b1;
+                outstanding_pc <= fill_pc;
+            end
+
+            if (pop)
+                read_pointer <= read_pointer + 2'b01;
+
+            case ({cache_response, pop})
+                2'b10: queue_count <= queue_count + 3'b001;
+                2'b01: queue_count <= queue_count - 3'b001;
+                default: queue_count <= queue_count;
+            endcase
         end
     end
 endmodule

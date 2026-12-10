@@ -29,6 +29,7 @@ module fetch #(
     wire [31:0] candidate_next_pc;
     wire [TABLE_BITS-1:0] candidate_index;
     wire take;
+    wire candidate_ready;
     wire accept;
 
     reg slot_valid;
@@ -38,8 +39,8 @@ module fetch #(
     reg [TABLE_BITS-1:0] slot_index;
 
     assign take = rst_n && pipe_ready && slot_valid && !redirect;
-    assign accept = rst_n && candidate_valid &&
-                    (!slot_valid || take) && !redirect;
+    assign candidate_ready = rst_n && (!slot_valid || take) && !redirect;
+    assign accept = candidate_valid && candidate_ready;
 
     assign if_valid = rst_n && slot_valid && !redirect;
     assign current_pc = slot_pc;
