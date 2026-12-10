@@ -349,7 +349,6 @@ module hart #(
     wire ex_id_forwarding_rs1, ex_id_forwarding_rs2;
     wire [31:0] ex_id_forwarding_data;
     wire id_resolve_hazard;
-    wire id_resolve_hazard;
 
     wire mem_id_forwarding_rs1;
     wire mem_id_forwarding_rs2;
