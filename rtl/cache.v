@@ -48,9 +48,9 @@ module cache (
     // specified by `i_req_addr` with the 32-bit word provided in
     // `o_req_wdata` (specified by the mask). This is necessarily synchronous,
     // but may either happen on the next clock edge (on a cache hit) or after
-    // multiple cycles of latency (cache miss). As the cache is write-through
-    // and write-allocate, writes must be applied to both the cache and
-    // underlying memory.
+    // multiple cycles of latency (cache miss). As a write-back, write-allocate
+    // cache, writes update the cache immediately and write dirty lines back to
+    // memory upon eviction.
     // It is illegal to assert this and `i_dmem_ren` on the same cycle.
     input  wire        i_req_wen,
     // The memory interface expects word (32 bit) aligned addresses. However,
@@ -61,7 +61,8 @@ module cache (
     input  wire [ 3:0] i_req_mask,
     // The 32-bit word to write to memory, if the request is a write
     // (i_req_wen is asserted). Only the bytes corresponding to set bits in
-    // the mask should be written into the cache (and to backing memory).
+    // the mask should be written into the cache (and to backing memory
+    // on writeback).
     input  wire [31:0] i_req_wdata,
     // THe 32-bit data word read from memory on a read request.
     output wire [31:0] o_res_rdata
@@ -95,23 +96,40 @@ module cache (
     reg [1:0] level2    [DEPTH - 1:0];
     reg [1:0] pop_level [DEPTH - 1:0]; // 2'b11 = bottom of stack (oldest / pop)
 
-    localparam [2:0]
-        IDLE       = 3'b001,
-        LOAD_CACHE = 3'b010,
-        STORE_WORD = 3'b100;
+    // Victim cache arrays (2 ways per set)
+    reg [31:0] vc_datas0 [DEPTH - 1:0][D - 1:0];
+    reg [31:0] vc_datas1 [DEPTH - 1:0][D - 1:0];
 
-    localparam [2:0]
-        REQ_READ_HIT   = 3'b101,
-        REQ_WRITE_HIT  = 3'b011,
-        REQ_READ_MISS  = 3'b100,
-        REQ_WRITE_MISS = 3'b010;
+    reg [T - 1:0] vc_tags0 [DEPTH - 1:0];
+    reg [T - 1:0] vc_tags1 [DEPTH - 1:0];
 
-    reg [2:0] state, next_state;
-    reg [2:0] req_cnt;      // 3'b000..3'b100: counts read requests issued to memory
-    reg [1:0] resp_cnt;     // 2'b00..2'b11: counts returning words written to cache
-    reg [1:0] wb_cnt;       // 2'b00..2'b11: counts dirty words flushed in STORE_WORD
+    reg [1:0] vc_dirty [DEPTH - 1:0];
+    reg [1:0] vc_valid [DEPTH - 1:0];
+    reg       vc_nru   [DEPTH - 1:0];
+
+    localparam [3:0]
+        IDLE       = 4'b0001,
+        LOAD_CACHE = 4'b0010,
+        STORE_WORD = 4'b0100,
+        WB_MEM     = 4'b1000;
+
+    // {ren, wen, hit, vc_hit}
+    localparam [3:0]
+        REQ_READ_HIT      = 4'b101?,
+        REQ_WRITE_HIT     = 4'b011?,
+        SWAP_VC_READ_HIT  = 4'b1001,
+        SWAP_VC_WRITE_HIT = 4'b0101,
+        REQ_READ_MISS     = 4'b1000,
+        REQ_WRITE_MISS    = 4'b0100;
+
+    reg [3:0] state, next_state;
+    reg [2:0] req_cnt;
+    reg [1:0] resp_cnt;
+    reg [1:0] wb_cnt;
     reg       req_is_write;
     reg [1:0] miss_way;
+    reg       miss_dirty;
+    reg       vc_target_way;
     reg       write_back_time;
     reg       post_miss_release;
 
@@ -121,6 +139,8 @@ module cache (
     reg           assert_write_back;
     reg           clear_write_back;
     reg           write_enable_to_cache;
+    reg           write_enable_to_vc_cache;
+    reg           vc_swap_line_en;
     reg           push_level_only;
     reg [    1:0] target_word;
 
@@ -129,6 +149,12 @@ module cache (
     reg [    3:0] next_valid;
     reg [    3:0] next_dirty;
     reg [    1:0] next_level_0, next_level_1, next_level_2, next_pop_level;
+
+    reg [   31:0] next_vc_data_0, next_vc_data_1;
+    reg [T - 1:0] next_vc_tag_0,  next_vc_tag_1;
+    reg [    1:0] next_vc_valid;
+    reg [    1:0] next_vc_dirty;
+    reg           next_vc_nru;
 
     wire [1:0] ram_wr_addr = target_word;
 
@@ -149,55 +175,30 @@ module cache (
     wire [T - 1:0] tags2_w     = tags2[set_in];
     wire [T - 1:0] tags3_w     = tags3[set_in];
 
-    always @(posedge i_clk) begin
-        if (write_enable_to_cache) begin
-            datas0[set_in][ram_wr_addr] <= next_data_0;
-            datas1[set_in][ram_wr_addr] <= next_data_1;
-            datas2[set_in][ram_wr_addr] <= next_data_2;
-            datas3[set_in][ram_wr_addr] <= next_data_3;
-            tags0[set_in]               <= next_tag_0;
-            tags1[set_in]               <= next_tag_1;
-            tags2[set_in]               <= next_tag_2;
-            tags3[set_in]               <= next_tag_3;
-        end
-    end
-
-    genvar g_idx;
-    generate
-        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_meta_sets
-            always @(posedge i_clk) begin
-                if (i_rst) begin
-                    valid[g_idx]     <= 4'b0000;
-                    dirty[g_idx]     <= 4'b0000;
-                    level0[g_idx]    <= 2'b00;
-                    level1[g_idx]    <= 2'b01;
-                    level2[g_idx]    <= 2'b10;
-                    pop_level[g_idx] <= 2'b11;
-                end else if (write_enable_to_cache && (g_idx == set_in)) begin
-                    valid[g_idx]     <= next_valid;
-                    dirty[g_idx]     <= next_dirty;
-                    level0[g_idx]    <= next_level_0;
-                    level1[g_idx]    <= next_level_1;
-                    level2[g_idx]    <= next_level_2;
-                    pop_level[g_idx] <= next_pop_level;
-                end else if (push_level_only && (g_idx == set_in)) begin
-                    level0[g_idx]    <= next_level_0;
-                    level1[g_idx]    <= next_level_1;
-                    level2[g_idx]    <= next_level_2;
-                    pop_level[g_idx] <= next_pop_level;
-                end
-            end
-        end
-    endgenerate
+    wire [31:0]    vc_datas0_w    = vc_datas0[set_in][offset_in];
+    wire [31:0]    vc_datas1_w    = vc_datas1[set_in][offset_in];
+    wire [31:0]    vc_datas0_wb_w = vc_datas0[set_in][wb_cnt];
+    wire [31:0]    vc_datas1_wb_w = vc_datas1[set_in][wb_cnt];
+    wire [31:0]    vc_datas0_tw_w = vc_datas0[set_in][target_word];
+    wire [31:0]    vc_datas1_tw_w = vc_datas1[set_in][target_word];
+    wire [T - 1:0] vc_tags0_w     = vc_tags0[set_in];
+    wire [T - 1:0] vc_tags1_w     = vc_tags1[set_in];
 
     wire hit_way_0 = valid[set_in][0] && (tags0_w == tag_in);
     wire hit_way_1 = valid[set_in][1] && (tags1_w == tag_in);
     wire hit_way_2 = valid[set_in][2] && (tags2_w == tag_in);
     wire hit_way_3 = valid[set_in][3] && (tags3_w == tag_in);
-
     wire [1:0] hit_way = hit_way_0 ? 2'b00 :
                          hit_way_1 ? 2'b01 :
                          hit_way_2 ? 2'b10 : 2'b11;
+
+    // VC HIT STUFF
+    wire vc_hit_way0    = vc_valid[set_in][0] && (vc_tags0_w == tag_in);
+    wire vc_hit_way1    = vc_valid[set_in][1] && (vc_tags1_w == tag_in);
+    wire vc_hit         = vc_hit_way0 || vc_hit_way1;
+    wire vc_hitway      = vc_hit_way1;
+    wire vc_replace_way = !vc_valid[set_in][0] ? 1'b0 :
+                          !vc_valid[set_in][1] ? 1'b1 : vc_nru[set_in];
 
     wire hit       = hit_way_0 || hit_way_1 || hit_way_2 || hit_way_3;
     wire miss      = !hit;
@@ -214,7 +215,12 @@ module cache (
                          (level1[set_in] == 2'b11) ? 2'b01 :
                          (level2[set_in] == 2'b11) ? 2'b10 : 2'b11;
 
-    wire pop_dirty = valid[set_in][pop_way] && dirty[set_in][pop_way];
+    wire [1:0] pop_way_level = (pop_way == 2'b00) ? level0[set_in] :
+                               (pop_way == 2'b01) ? level1[set_in] :
+                               (pop_way == 2'b10) ? level2[set_in] : pop_level[set_in];
+
+    wire pop_valid = valid[set_in][pop_way];
+    wire pop_dirty = pop_valid && dirty[set_in][pop_way];
 
     wire [1:0] push_way = (state == IDLE) ? hit_way : miss_way;
 
@@ -229,23 +235,142 @@ module cache (
                            (store_way == 2'b10) ? datas2_w :
                                                   datas3_w;
 
+    wire [31:0] vc_hit_word = vc_hitway ? vc_datas1_w : vc_datas0_w;
+
+    wire [31:0] write_base_word = vc_hit ? vc_hit_word : old_word;
+
     wire [31:0] masked_data = {
-        i_req_mask[3] ? i_req_wdata[31:24] : old_word[31:24],
-        i_req_mask[2] ? i_req_wdata[23:16] : old_word[23:16],
-        i_req_mask[1] ? i_req_wdata[15:8]  : old_word[15:8],
-        i_req_mask[0] ? i_req_wdata[7:0]   : old_word[7:0]
+        i_req_mask[3] ? i_req_wdata[31:24] : write_base_word[31:24],
+        i_req_mask[2] ? i_req_wdata[23:16] : write_base_word[23:16],
+        i_req_mask[1] ? i_req_wdata[15:8]  : write_base_word[15:8],
+        i_req_mask[0] ? i_req_wdata[7:0]   : write_base_word[7:0]
     };
 
-    wire [T - 1:0] miss_tag  = (miss_way == 2'b00) ? tags0_w :
-                               (miss_way == 2'b01) ? tags1_w :
-                               (miss_way == 2'b10) ? tags2_w : tags3_w;
+    // Victim cache eviction signals (driven by latched vc_target_way during writeback)
+    wire [T - 1:0] vc_eviction_tag   = (vc_target_way == 1'b0) ? vc_tags0_w : vc_tags1_w;
+    wire [31:0]    vc_eviction_addr  = {vc_eviction_tag, set_in, wb_cnt, 2'b00};
+    wire [31:0]    vc_eviction_data  = (vc_target_way == 1'b0) ? vc_datas0_wb_w : vc_datas1_wb_w;
+    wire           vc_eviction_valid = vc_valid[set_in][vc_replace_way];
+    wire           vc_eviction_dirty = vc_eviction_valid && vc_dirty[set_in][vc_replace_way];
 
-    wire [31:0] miss_addr = {miss_tag, set_in, wb_cnt, 2'b00};
+    wire [31:0] l1_swap_word = (miss_way == 2'b00) ? datas0_tw_w :
+                               (miss_way == 2'b01) ? datas1_tw_w :
+                               (miss_way == 2'b10) ? datas2_tw_w : datas3_tw_w;
 
-    wire [31:0] miss_data = (miss_way == 2'b00) ? datas0_wb_w :
-                            (miss_way == 2'b01) ? datas1_wb_w :
-                            (miss_way == 2'b10) ? datas2_wb_w :
-                                                  datas3_wb_w;
+    wire [31:0] l1_pop_w0 = (pop_way == 2'b00) ? datas0[set_in][0] :
+                            (pop_way == 2'b01) ? datas1[set_in][0] :
+                            (pop_way == 2'b10) ? datas2[set_in][0] : datas3[set_in][0];
+    wire [31:0] l1_pop_w1 = (pop_way == 2'b00) ? datas0[set_in][1] :
+                            (pop_way == 2'b01) ? datas1[set_in][1] :
+                            (pop_way == 2'b10) ? datas2[set_in][1] : datas3[set_in][1];
+    wire [31:0] l1_pop_w2 = (pop_way == 2'b00) ? datas0[set_in][2] :
+                            (pop_way == 2'b01) ? datas1[set_in][2] :
+                            (pop_way == 2'b10) ? datas2[set_in][2] : datas3[set_in][2];
+    wire [31:0] l1_pop_w3 = (pop_way == 2'b00) ? datas0[set_in][3] :
+                            (pop_way == 2'b01) ? datas1[set_in][3] :
+                            (pop_way == 2'b10) ? datas2[set_in][3] : datas3[set_in][3];
+
+    wire [T - 1:0] l1_pop_tag = (pop_way == 2'b00) ? tags0_w :
+                                (pop_way == 2'b01) ? tags1_w :
+                                (pop_way == 2'b10) ? tags2_w : tags3_w;
+
+    // Main & victim cache sequential updates
+    always @(posedge i_clk) begin
+        if (vc_swap_line_en) begin
+            // Swap all 4 words between L1 pop_way and VC vc_hitway in one cycle
+            datas0[set_in][0] <= (pop_way == 2'b00) ? ((i_req_wen && (offset_in == 2'd0)) ? masked_data : (vc_hitway ? vc_datas1[set_in][0] : vc_datas0[set_in][0])) : datas0[set_in][0];
+            datas0[set_in][1] <= (pop_way == 2'b00) ? ((i_req_wen && (offset_in == 2'd1)) ? masked_data : (vc_hitway ? vc_datas1[set_in][1] : vc_datas0[set_in][1])) : datas0[set_in][1];
+            datas0[set_in][2] <= (pop_way == 2'b00) ? ((i_req_wen && (offset_in == 2'd2)) ? masked_data : (vc_hitway ? vc_datas1[set_in][2] : vc_datas0[set_in][2])) : datas0[set_in][2];
+            datas0[set_in][3] <= (pop_way == 2'b00) ? ((i_req_wen && (offset_in == 2'd3)) ? masked_data : (vc_hitway ? vc_datas1[set_in][3] : vc_datas0[set_in][3])) : datas0[set_in][3];
+
+            datas1[set_in][0] <= (pop_way == 2'b01) ? ((i_req_wen && (offset_in == 2'd0)) ? masked_data : (vc_hitway ? vc_datas1[set_in][0] : vc_datas0[set_in][0])) : datas1[set_in][0];
+            datas1[set_in][1] <= (pop_way == 2'b01) ? ((i_req_wen && (offset_in == 2'd1)) ? masked_data : (vc_hitway ? vc_datas1[set_in][1] : vc_datas0[set_in][1])) : datas1[set_in][1];
+            datas1[set_in][2] <= (pop_way == 2'b01) ? ((i_req_wen && (offset_in == 2'd2)) ? masked_data : (vc_hitway ? vc_datas1[set_in][2] : vc_datas0[set_in][2])) : datas1[set_in][2];
+            datas1[set_in][3] <= (pop_way == 2'b01) ? ((i_req_wen && (offset_in == 2'd3)) ? masked_data : (vc_hitway ? vc_datas1[set_in][3] : vc_datas0[set_in][3])) : datas1[set_in][3];
+
+            datas2[set_in][0] <= (pop_way == 2'b10) ? ((i_req_wen && (offset_in == 2'd0)) ? masked_data : (vc_hitway ? vc_datas1[set_in][0] : vc_datas0[set_in][0])) : datas2[set_in][0];
+            datas2[set_in][1] <= (pop_way == 2'b10) ? ((i_req_wen && (offset_in == 2'd1)) ? masked_data : (vc_hitway ? vc_datas1[set_in][1] : vc_datas0[set_in][1])) : datas2[set_in][1];
+            datas2[set_in][2] <= (pop_way == 2'b10) ? ((i_req_wen && (offset_in == 2'd2)) ? masked_data : (vc_hitway ? vc_datas1[set_in][2] : vc_datas0[set_in][2])) : datas2[set_in][2];
+            datas2[set_in][3] <= (pop_way == 2'b10) ? ((i_req_wen && (offset_in == 2'd3)) ? masked_data : (vc_hitway ? vc_datas1[set_in][3] : vc_datas0[set_in][3])) : datas2[set_in][3];
+
+            datas3[set_in][0] <= (pop_way == 2'b11) ? ((i_req_wen && (offset_in == 2'd0)) ? masked_data : (vc_hitway ? vc_datas1[set_in][0] : vc_datas0[set_in][0])) : datas3[set_in][0];
+            datas3[set_in][1] <= (pop_way == 2'b11) ? ((i_req_wen && (offset_in == 2'd1)) ? masked_data : (vc_hitway ? vc_datas1[set_in][1] : vc_datas0[set_in][1])) : datas3[set_in][1];
+            datas3[set_in][2] <= (pop_way == 2'b11) ? ((i_req_wen && (offset_in == 2'd2)) ? masked_data : (vc_hitway ? vc_datas1[set_in][2] : vc_datas0[set_in][2])) : datas3[set_in][2];
+            datas3[set_in][3] <= (pop_way == 2'b11) ? ((i_req_wen && (offset_in == 2'd3)) ? masked_data : (vc_hitway ? vc_datas1[set_in][3] : vc_datas0[set_in][3])) : datas3[set_in][3];
+
+            tags0[set_in] <= (pop_way == 2'b00) ? tag_in : tags0[set_in];
+            tags1[set_in] <= (pop_way == 2'b01) ? tag_in : tags1[set_in];
+            tags2[set_in] <= (pop_way == 2'b10) ? tag_in : tags2[set_in];
+            tags3[set_in] <= (pop_way == 2'b11) ? tag_in : tags3[set_in];
+
+            vc_datas0[set_in][0] <= !vc_hitway ? l1_pop_w0 : vc_datas0[set_in][0];
+            vc_datas0[set_in][1] <= !vc_hitway ? l1_pop_w1 : vc_datas0[set_in][1];
+            vc_datas0[set_in][2] <= !vc_hitway ? l1_pop_w2 : vc_datas0[set_in][2];
+            vc_datas0[set_in][3] <= !vc_hitway ? l1_pop_w3 : vc_datas0[set_in][3];
+
+            vc_datas1[set_in][0] <= vc_hitway  ? l1_pop_w0 : vc_datas1[set_in][0];
+            vc_datas1[set_in][1] <= vc_hitway  ? l1_pop_w1 : vc_datas1[set_in][1];
+            vc_datas1[set_in][2] <= vc_hitway  ? l1_pop_w2 : vc_datas1[set_in][2];
+            vc_datas1[set_in][3] <= vc_hitway  ? l1_pop_w3 : vc_datas1[set_in][3];
+
+            vc_tags0[set_in] <= !vc_hitway ? l1_pop_tag : vc_tags0[set_in];
+            vc_tags1[set_in] <= vc_hitway  ? l1_pop_tag : vc_tags1[set_in];
+        end else begin
+            if (write_enable_to_cache) begin
+                datas0[set_in][ram_wr_addr] <= next_data_0;
+                datas1[set_in][ram_wr_addr] <= next_data_1;
+                datas2[set_in][ram_wr_addr] <= next_data_2;
+                datas3[set_in][ram_wr_addr] <= next_data_3;
+                tags0[set_in]               <= next_tag_0;
+                tags1[set_in]               <= next_tag_1;
+                tags2[set_in]               <= next_tag_2;
+                tags3[set_in]               <= next_tag_3;
+            end
+            if (write_enable_to_vc_cache) begin
+                vc_datas0[set_in][ram_wr_addr] <= next_vc_data_0;
+                vc_datas1[set_in][ram_wr_addr] <= next_vc_data_1;
+                vc_tags0[set_in]               <= next_vc_tag_0;
+                vc_tags1[set_in]               <= next_vc_tag_1;
+            end
+        end
+    end
+
+    genvar g_idx;
+    generate
+        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_meta_sets
+            always @(posedge i_clk) begin
+                if (i_rst) begin
+                    valid[g_idx]     <= 4'b0000;
+                    dirty[g_idx]     <= 4'b0000;
+                    level0[g_idx]    <= 2'b00;
+                    level1[g_idx]    <= 2'b01;
+                    level2[g_idx]    <= 2'b10;
+                    pop_level[g_idx] <= 2'b11;
+                    vc_valid[g_idx]  <= 2'b00;
+                    vc_dirty[g_idx]  <= 2'b00;
+                    vc_nru[g_idx]    <= 1'b0;
+                end else if ((write_enable_to_cache || vc_swap_line_en) && (g_idx == set_in)) begin
+                    valid[g_idx]     <= next_valid;
+                    dirty[g_idx]     <= next_dirty;
+                    level0[g_idx]    <= next_level_0;
+                    level1[g_idx]    <= next_level_1;
+                    level2[g_idx]    <= next_level_2;
+                    pop_level[g_idx] <= next_pop_level;
+                end else if (push_level_only && (g_idx == set_in)) begin
+                    level0[g_idx]    <= next_level_0;
+                    level1[g_idx]    <= next_level_1;
+                    level2[g_idx]    <= next_level_2;
+                    pop_level[g_idx] <= next_pop_level;
+                end
+
+                if (!i_rst && (write_enable_to_vc_cache || vc_swap_line_en) && (g_idx == set_in)) begin
+                    vc_valid[g_idx] <= next_vc_valid;
+                    vc_dirty[g_idx] <= next_vc_dirty;
+                    vc_nru[g_idx]   <= next_vc_nru;
+                end
+            end
+        end
+    endgenerate
 
     reg [31:0] mem_addr_r;
     reg        mem_ren_r;
@@ -261,7 +386,7 @@ module cache (
     assign o_busy      = !i_rst && busy_r;
     assign o_res_rdata = res_rdata_r;
 
-    wire capture_miss = (state == IDLE) && !post_miss_release && (i_req_ren || i_req_wen) && miss;
+    wire capture_miss = (state == IDLE) && !post_miss_release && (i_req_ren || i_req_wen) && miss && !vc_hit;
 
     always @(posedge i_clk) begin
         if (i_rst) begin
@@ -271,6 +396,8 @@ module cache (
             wb_cnt            <= 2'b00;
             req_is_write      <= 1'b0;
             miss_way          <= 2'b00;
+            miss_dirty        <= 1'b0;
+            vc_target_way     <= 1'b0;
             write_back_time   <= 1'b0;
             post_miss_release <= 1'b0;
         end else begin
@@ -279,8 +406,10 @@ module cache (
             write_back_time <= assert_write_back ? 1'b1 :
                                clear_write_back  ? 1'b0 : write_back_time;
 
-            req_is_write <= capture_miss ? i_req_wen : req_is_write;
-            miss_way     <= capture_miss ? pop_way   : miss_way;
+            req_is_write  <= capture_miss ? i_req_wen      : req_is_write;
+            miss_way      <= capture_miss ? pop_way        : miss_way;
+            miss_dirty    <= capture_miss ? pop_dirty      : miss_dirty;
+            vc_target_way <= capture_miss ? vc_replace_way : vc_target_way;
 
             post_miss_release <= (state == STORE_WORD) && !write_back_time && (next_state == IDLE);
 
@@ -291,14 +420,16 @@ module cache (
     end
 
     always @(*) begin
-        next_state            = state;
-        req_inc               = 1'b0;
-        resp_inc              = 1'b0;
-        wb_inc                = 1'b0;
-        assert_write_back     = 1'b0;
-        clear_write_back      = 1'b0;
-        write_enable_to_cache = 1'b0;
-        push_level_only       = 1'b0;
+        next_state               = state;
+        req_inc                  = 1'b0;
+        resp_inc                 = 1'b0;
+        wb_inc                   = 1'b0;
+        assert_write_back        = 1'b0;
+        clear_write_back         = 1'b0;
+        write_enable_to_cache    = 1'b0;
+        write_enable_to_vc_cache = 1'b0;
+        vc_swap_line_en          = 1'b0;
+        push_level_only          = 1'b0;
 
         target_word = (state == LOAD_CACHE) ? resp_cnt : offset_in;
 
@@ -319,6 +450,14 @@ module cache (
         next_level_2   = level2[set_in];
         next_pop_level = pop_level[set_in];
 
+        next_vc_data_0 = vc_datas0_tw_w;
+        next_vc_data_1 = vc_datas1_tw_w;
+        next_vc_tag_0  = vc_tags0_w;
+        next_vc_tag_1  = vc_tags1_w;
+        next_vc_valid  = vc_valid[set_in];
+        next_vc_dirty  = vc_dirty[set_in];
+        next_vc_nru    = vc_nru[set_in];
+
         busy_r      = 1'b0;
         res_rdata_r = hit_way_0 ? datas0_w :
                       hit_way_1 ? datas1_w :
@@ -332,7 +471,7 @@ module cache (
         case (state)
             IDLE: begin
                 next_state = IDLE;
-                case ({i_req_ren && !post_miss_release, i_req_wen && !post_miss_release, hit})
+                casez ({i_req_ren && !post_miss_release, i_req_wen && !post_miss_release, hit, vc_hit})
                     REQ_READ_HIT: begin
                         busy_r          = 1'b0;
                         push_level_only = 1'b1;
@@ -345,18 +484,11 @@ module cache (
                         next_pop_level  = (push_way == 2'b11)             ? 2'b00 :
                                           (pop_level[set_in] < push_level) ? (pop_level[set_in] + 2'b01) : pop_level[set_in];
                     end
-                    VC_WRITE_HIT, VC_READ_HIT: begin 
-                        // do we need to swap if so swap and then if nessessary wb
-                        //  Do we need to wrtie back now?? 
-
-
-                    end
-
 
                     REQ_WRITE_HIT: begin
+                        // Write-back: update L1 line and mark dirty in one cycle without external write
                         busy_r                = 1'b0;
                         write_enable_to_cache = 1'b1;
-                        next_state            = IDLE;
                         next_data_0    = hit_way_0 ? masked_data : datas0_w;
                         next_data_1    = hit_way_1 ? masked_data : datas1_w;
                         next_data_2    = hit_way_2 ? masked_data : datas2_w;
@@ -373,12 +505,80 @@ module cache (
                                          (level2[set_in] < push_level)    ? (level2[set_in] + 2'b01)    : level2[set_in];
                         next_pop_level = (push_way == 2'b11)             ? 2'b00 :
                                          (pop_level[set_in] < push_level) ? (pop_level[set_in] + 2'b01) : pop_level[set_in];
+                        next_state     = IDLE;
+                    end
+
+                    SWAP_VC_READ_HIT: begin
+                        // Swap L1 pop_way and VC vc_hitway directly from IDLE
+                        vc_swap_line_en = 1'b1;
+                        busy_r          = 1'b0;
+                        res_rdata_r     = vc_hit_word;
+
+                        next_valid[0]  = (pop_way == 2'b00) ? 1'b1 : valid[set_in][0];
+                        next_valid[1]  = (pop_way == 2'b01) ? 1'b1 : valid[set_in][1];
+                        next_valid[2]  = (pop_way == 2'b10) ? 1'b1 : valid[set_in][2];
+                        next_valid[3]  = (pop_way == 2'b11) ? 1'b1 : valid[set_in][3];
+
+                        next_dirty[0]  = (pop_way == 2'b00) ? (vc_hitway ? vc_dirty[set_in][1] : vc_dirty[set_in][0]) : dirty[set_in][0];
+                        next_dirty[1]  = (pop_way == 2'b01) ? (vc_hitway ? vc_dirty[set_in][1] : vc_dirty[set_in][0]) : dirty[set_in][1];
+                        next_dirty[2]  = (pop_way == 2'b10) ? (vc_hitway ? vc_dirty[set_in][1] : vc_dirty[set_in][0]) : dirty[set_in][2];
+                        next_dirty[3]  = (pop_way == 2'b11) ? (vc_hitway ? vc_dirty[set_in][1] : vc_dirty[set_in][0]) : dirty[set_in][3];
+
+                        next_level_0   = (pop_way == 2'b00)                 ? 2'b00 :
+                                         (level0[set_in] < pop_way_level)    ? (level0[set_in] + 2'b01)        : level0[set_in];
+                        next_level_1   = (pop_way == 2'b01)                 ? 2'b00 :
+                                         (level1[set_in] < pop_way_level)    ? (level1[set_in] + 2'b01)        : level1[set_in];
+                        next_level_2   = (pop_way == 2'b10)                 ? 2'b00 :
+                                         (level2[set_in] < pop_way_level)    ? (level2[set_in] + 2'b01)        : level2[set_in];
+                        next_pop_level = (pop_way == 2'b11)                 ? 2'b00 :
+                                         (pop_level[set_in] < pop_way_level) ? (pop_level[set_in] + 2'b01)     : pop_level[set_in];
+
+                        next_vc_valid[0] = !vc_hitway ? pop_valid : vc_valid[set_in][0];
+                        next_vc_valid[1] = vc_hitway  ? pop_valid : vc_valid[set_in][1];
+                        next_vc_dirty[0] = !vc_hitway ? pop_dirty : vc_dirty[set_in][0];
+                        next_vc_dirty[1] = vc_hitway  ? pop_dirty : vc_dirty[set_in][1];
+                        next_vc_nru      = ~vc_hitway;
+
+                        next_state = IDLE;
+                    end
+
+                    SWAP_VC_WRITE_HIT: begin
+                        // Swap L1 pop_way and VC vc_hitway directly from IDLE and mark dirty (write-back)
+                        vc_swap_line_en = 1'b1;
+                        busy_r          = 1'b0;
+
+                        next_valid[0]  = (pop_way == 2'b00) ? 1'b1 : valid[set_in][0];
+                        next_valid[1]  = (pop_way == 2'b01) ? 1'b1 : valid[set_in][1];
+                        next_valid[2]  = (pop_way == 2'b10) ? 1'b1 : valid[set_in][2];
+                        next_valid[3]  = (pop_way == 2'b11) ? 1'b1 : valid[set_in][3];
+
+                        next_dirty[0]  = (pop_way == 2'b00) ? 1'b1 : dirty[set_in][0];
+                        next_dirty[1]  = (pop_way == 2'b01) ? 1'b1 : dirty[set_in][1];
+                        next_dirty[2]  = (pop_way == 2'b10) ? 1'b1 : dirty[set_in][2];
+                        next_dirty[3]  = (pop_way == 2'b11) ? 1'b1 : dirty[set_in][3];
+
+                        next_level_0   = (pop_way == 2'b00)                 ? 2'b00 :
+                                         (level0[set_in] < pop_way_level)    ? (level0[set_in] + 2'b01)        : level0[set_in];
+                        next_level_1   = (pop_way == 2'b01)                 ? 2'b00 :
+                                         (level1[set_in] < pop_way_level)    ? (level1[set_in] + 2'b01)        : level1[set_in];
+                        next_level_2   = (pop_way == 2'b10)                 ? 2'b00 :
+                                         (level2[set_in] < pop_way_level)    ? (level2[set_in] + 2'b01)        : level2[set_in];
+                        next_pop_level = (pop_way == 2'b11)                 ? 2'b00 :
+                                         (pop_level[set_in] < pop_way_level) ? (pop_level[set_in] + 2'b01)     : pop_level[set_in];
+
+                        next_vc_valid[0] = !vc_hitway ? pop_valid : vc_valid[set_in][0];
+                        next_vc_valid[1] = vc_hitway  ? pop_valid : vc_valid[set_in][1];
+                        next_vc_dirty[0] = !vc_hitway ? pop_dirty : vc_dirty[set_in][0];
+                        next_vc_dirty[1] = vc_hitway  ? pop_dirty : vc_dirty[set_in][1];
+                        next_vc_nru      = ~vc_hitway;
+
+                        next_state = IDLE;
                     end
 
                     REQ_READ_MISS, REQ_WRITE_MISS: begin
                         busy_r            = 1'b1;
-                        assert_write_back = pop_dirty;
-                        next_state        = pop_dirty ? STORE_WORD : LOAD_CACHE;
+                        assert_write_back = pop_valid && vc_eviction_dirty;
+                        next_state        = (pop_valid && vc_eviction_dirty) ? STORE_WORD : LOAD_CACHE;
                     end
 
                     default: begin
@@ -403,8 +603,24 @@ module cache (
 
                 case (i_mem_valid && ((req_cnt > {1'b0, resp_cnt}) || req_inc))
                     1'b1: begin
-                        resp_inc              = 1'b1;
-                        write_enable_to_cache = 1'b1;
+                        resp_inc                 = 1'b1;
+                        write_enable_to_cache    = 1'b1;
+                        write_enable_to_vc_cache = valid[set_in][miss_way];
+
+                        // Evict L1 miss_way line into VC vc_target_way word-by-word before overwriting L1
+                        next_vc_data_0 = (vc_target_way == 1'b0) ? l1_swap_word : vc_datas0_tw_w;
+                        next_vc_data_1 = (vc_target_way == 1'b1) ? l1_swap_word : vc_datas1_tw_w;
+
+                        next_vc_tag_0 = (vc_target_way == 1'b0) ? miss_tag : vc_tags0_w;
+                        next_vc_tag_1 = (vc_target_way == 1'b1) ? miss_tag : vc_tags1_w;
+
+                        next_vc_valid[0] = (vc_target_way == 1'b0) ? (resp_done || vc_valid[set_in][0]) : vc_valid[set_in][0];
+                        next_vc_valid[1] = (vc_target_way == 1'b1) ? (resp_done || vc_valid[set_in][1]) : vc_valid[set_in][1];
+
+                        next_vc_dirty[0] = (vc_target_way == 1'b0) ? miss_dirty : vc_dirty[set_in][0];
+                        next_vc_dirty[1] = (vc_target_way == 1'b1) ? miss_dirty : vc_dirty[set_in][1];
+
+                        next_vc_nru = (resp_done && valid[set_in][miss_way]) ? ~vc_target_way : vc_nru[set_in];
 
                         next_data_0    = (miss_way == 2'b00) ? i_mem_rdata : datas0_tw_w;
                         next_data_1    = (miss_way == 2'b01) ? i_mem_rdata : datas1_tw_w;
@@ -437,7 +653,11 @@ module cache (
                                        (miss_way == 2'b00)  ? datas0_w :
                                        (miss_way == 2'b01)  ? datas1_w :
                                        (miss_way == 2'b10)  ? datas2_w :
-                                                              datas3_w) : res_rdata_r;
+                                                              datas3_w) :
+                                      (hit_way_0 ? datas0_w :
+                                       hit_way_1 ? datas1_w :
+                                       hit_way_2 ? datas2_w :
+                                       hit_way_3 ? datas3_w : 32'b0);
                         next_state  = resp_done ? (req_is_write ? STORE_WORD : IDLE) : LOAD_CACHE;
                     end
 
@@ -452,8 +672,8 @@ module cache (
                 case ({write_back_time, i_mem_ready && wb_done})
                     2'b10: begin
                         mem_wen_r        = i_mem_ready;
-                        mem_addr_r       = i_mem_ready ? miss_addr : 32'b0;
-                        mem_wdata_r      = i_mem_ready ? miss_data : 32'b0;
+                        mem_addr_r       = i_mem_ready ? vc_eviction_addr : 32'b0;
+                        mem_wdata_r      = i_mem_ready ? vc_eviction_data : 32'b0;
                         wb_inc           = i_mem_ready;
                         clear_write_back = 1'b0;
                         next_state       = STORE_WORD;
@@ -461,8 +681,8 @@ module cache (
 
                     2'b11: begin
                         mem_wen_r        = 1'b1;
-                        mem_addr_r       = miss_addr;
-                        mem_wdata_r      = miss_data;
+                        mem_addr_r       = vc_eviction_addr;
+                        mem_wdata_r      = vc_eviction_data;
                         wb_inc           = 1'b1;
                         clear_write_back = 1'b1;
                         next_state       = LOAD_CACHE;
