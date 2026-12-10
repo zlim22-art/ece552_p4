@@ -10,6 +10,7 @@ module pc_cntrl (
     input wire [31:0]  imm_j,
     input wire [31:0]  imm_b,
     input wire [31:0]  imm_i,
+    input wire [31:0]  pc_plus4,
     output wire [31:0] pc_nxt,
     output wire        redirect
 );
@@ -41,6 +42,6 @@ module pc_cntrl (
                     jmp_flag                      ? (imm_j + pc_curr) :
                     jalr_flag                     ? ((rs1_data + imm_i) & 32'hFFFFFFFE) :
                     (branch_taken & branchStatus) ? (imm_b + pc_curr) :
-                                                    (pc_curr + 32'd4);
+                                                    (pc_plus4);
 
 endmodule

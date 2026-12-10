@@ -58,7 +58,9 @@ module mem_wb_pipline (
     output reg [10:0] wb_inst_vector,
     output reg [5:0] wb_flag,
     input wire [31:0] mem_rd_data,
-    output reg [31:0] wb_rd_data        
+    output reg [31:0] wb_rd_data,
+    input wire [31:0] mem_pc4,
+    output reg [31:0] wb_pc4
 );
     // pipe between memory and write back stage
     always @(posedge clk) begin
@@ -91,6 +93,7 @@ module mem_wb_pipline (
             wb_inst_vector       <= 11'b0;
             wb_flag              <= 6'b0;
             wb_rd_data           <= 32'b0;
+            wb_pc4               <= 32'b0;
         end
         else if (flush) begin
             wb_mem_pc            <= 32'b0;
@@ -121,6 +124,7 @@ module mem_wb_pipline (
             wb_inst_vector       <= 11'b0;
             wb_flag              <= 6'b0;
             wb_rd_data           <= 32'b0;
+            wb_pc4               <= 32'b0;
         end
         else if (stall) begin
             // Hold current state during a stall
@@ -152,6 +156,7 @@ module mem_wb_pipline (
             wb_inst_vector       <= wb_inst_vector;
             wb_flag              <= wb_flag;
             wb_rd_data           <= wb_rd_data;
+            wb_pc4               <= wb_pc4;
         end
         else begin
             wb_mem_pc            <= mem_pc;
@@ -182,6 +187,7 @@ module mem_wb_pipline (
             wb_inst_vector       <= mem_inst_vector;
             wb_flag              <= mem_flag;
             wb_rd_data           <= mem_rd_data;
+            wb_pc4               <= mem_pc4;
         end
     end
 

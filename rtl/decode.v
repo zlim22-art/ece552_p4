@@ -5,6 +5,7 @@ module decode (
     input wire [31:0] pc_curr,
     output wire [31:0] pc_nxt,
     output wire redirect,
+    input wire [31:0] pc_plus4,
 
     input wire ex_id_forwarding_rs1,
     input wire ex_id_forwarding_rs2,
@@ -122,6 +123,7 @@ module decode (
         .imm_b(imm), 
         .imm_i(imm),
         .pc_nxt(pc_nxt), 
+        .pc_plus4(pc_plus4),
         .redirect(redirect)
     );
 

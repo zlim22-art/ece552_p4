@@ -50,7 +50,11 @@ module ex_mem_pipeline(
     output reg mem_invalid_instruction,
     output reg [31:0] mem_next_pc,
     output reg [10:0] mem_inst_vector,
-    output reg [5:0] mem_flag        
+    output reg [5:0] mem_flag,
+    input wire [31:0] ex_pc4,
+    output reg [31:0] mem_pc4,
+    input wire [31:0] ex_rslt_data,
+    output reg [31:0] mem_rslt_data  
 );
 
     // pipe between execute and memory stage
@@ -80,6 +84,8 @@ module ex_mem_pipeline(
             mem_next_pc             <= 32'b0;
             mem_inst_vector         <= 11'b0;
             mem_flag                <= 6'b0;
+            mem_pc4                 <= 32'b0;
+            mem_rslt_data           <= 32'b0;
         end
         else if (flush) begin
             mem_pc                  <= 32'b0;
@@ -106,6 +112,8 @@ module ex_mem_pipeline(
             mem_next_pc             <= 32'b0;
             mem_inst_vector         <= 11'b0;
             mem_flag                <= 6'b0;
+            mem_pc4                 <= 32'b0;
+            mem_rslt_data           <= 32'b0;
         end
         else if (stall) begin
             // Hold current values during a stall
@@ -133,6 +141,8 @@ module ex_mem_pipeline(
             mem_next_pc             <= mem_next_pc;
             mem_inst_vector         <= mem_inst_vector;
             mem_flag                <= mem_flag;
+            mem_pc4                 <= mem_pc4;
+            mem_rslt_data           <= mem_rslt_data;
         end
         else begin
             // pipe in updated values if not stalled or flushed
@@ -160,6 +170,8 @@ module ex_mem_pipeline(
             mem_next_pc             <= ex_next_pc;
             mem_inst_vector         <= ex_inst_vector;
             mem_flag                <= ex_flag;
+            mem_pc4                 <= ex_pc4;
+            mem_rslt_data           <= ex_rslt_data;
         end
     end
 

@@ -30,6 +30,7 @@ module id_ex_pipeline(
     input wire i_unsigned,
     input wire [2:0] op_sell,
     input wire [10:0] id_inst_vector,
+    input wire [31:0] id_pc4,
     
     output reg [31:0] ex_pc,
     output reg [31:0] ex_next_pc,
@@ -57,7 +58,8 @@ module id_ex_pipeline(
     output reg ex_valid,
     output reg ex_is_ebreak,
     output reg ex_invalid_instruction,
-    output reg [10:0] ex_inst_vector
+    output reg [10:0] ex_inst_vector,
+    output reg [31:0] ex_pc4
 );
     //pipe between instruction decode and execute stage
     always @(posedge clk) begin
@@ -89,6 +91,7 @@ module id_ex_pipeline(
             ex_is_ebreak           <= 1'b0;
             ex_invalid_instruction <= 1'b0;
             ex_inst_vector         <= 11'b0;
+            ex_pc4                 <= 32'b0;
         end
         else if (flush) begin
             ex_pc                  <= 32'b0;
@@ -118,6 +121,7 @@ module id_ex_pipeline(
             ex_is_ebreak           <= 1'b0;
             ex_invalid_instruction <= 1'b0;
             ex_inst_vector         <= 11'b0;
+            ex_pc4                 <= 32'b0;
         end
         else if (stall) begin
             // hold current values during a stall
@@ -148,6 +152,7 @@ module id_ex_pipeline(
             ex_is_ebreak           <= ex_is_ebreak;
             ex_invalid_instruction <= ex_invalid_instruction;
             ex_inst_vector         <= ex_inst_vector;
+            ex_pc4                 <= ex_pc4;
         end
         else begin
             ex_pc                  <= id_pc;
@@ -177,6 +182,7 @@ module id_ex_pipeline(
             ex_is_ebreak           <= is_ebreak;
             ex_invalid_instruction <= invalid_instruction;
             ex_inst_vector         <= id_inst_vector;
+            ex_pc4                 <= id_pc4;
         end
 
     end

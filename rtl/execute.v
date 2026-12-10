@@ -10,13 +10,18 @@ module execute(
     input wire [31:0] rs1_data,
     input wire [31:0] rs2_data,
     input wire [31:0] imm,
+    input wire is_jal,
+    input wire is_jalr,
+    input wire is_lui,
+    input wire [31:0] ex_pc4,
     output wire [31:0] alu_result,
     output wire alu_eq,
     output wire alu_slt,
     output wire alu_n,
     output wire alu_z,
     output wire alu_v,
-    output wire alu_c
+    output wire alu_c,
+    output wire [31:0] ex_rslt_data
 );
 
     wire [31:0] alu_op1;
@@ -43,5 +48,10 @@ module execute(
     assign alu_op1 = is_auipc ? pc : rs1_data;
     assign alu_op2 = ALUsrc ? imm : rs2_data;
     assign ALUsrc = ~(flag[0] || flag[3]);
+
+    assign ex_rslt_data =
+        is_lui ? imm :
+        (is_jal || is_jalr) ?
+        (ex_pc4) : alu_result;
 
 endmodule

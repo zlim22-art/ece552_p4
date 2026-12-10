@@ -345,6 +345,9 @@ module hart #(
     wire [31:0] ex_id_forwarding_data;
     wire id_resolve_hazard;
 
+    wire [31:0] id_pc4, ex_pc4, mem_pc4, wb_pc4;
+    wire [31:0] mem_rslt_data, ex_rslt_data;
+
     // first we fetch
     fetch #(
         .RESET_ADDR(RESET_ADDR)
@@ -358,7 +361,7 @@ module hart #(
         .pc_plus4(pc_plus4)
     );
 
-    cache cache_data (
+    data_cache cache_data (
         .i_clk(i_clk), .i_rst(i_rst),
         .i_mem_ready(i_dmem_ready), .i_mem_valid(i_dmem_valid),
         .o_mem_addr(o_dmem_addr), .o_mem_ren(o_dmem_ren),
@@ -416,10 +419,12 @@ module hart #(
         .if_pc(icache_addr),
         .if_inst(if_inst),
         .if_valid(if_valid),
+        .pc_plus4(pc_plus4),
 
         .id_pc(id_pc),
         .id_inst(id_inst),
         .id_valid(id_valid),
+        .id_pc4(id_pc4),
 
         .stall(stall_if_id),
         .flush(clear_if_id),
@@ -451,6 +456,7 @@ module hart #(
         .rst_n(~i_rst),
         .instruction(id_inst),
         .pc_curr(id_pc),
+        .pc_plus4(id_pc4),
         .pc_nxt(id_next_pc),
         .redirect(id_redirect_raw),
 
@@ -518,6 +524,7 @@ module hart #(
         .op_sell(alu_opsel),
         .is_ebreak(is_ebreak),
         .invalid_instruction(invalid_instruction),
+        .id_pc4(id_pc4),
 
         .ex_pc(ex_pc),
         .ex_next_pc(ex_next_pc),
@@ -546,6 +553,7 @@ module hart #(
         .ex_is_ebreak(ex_is_ebreak),
         .ex_invalid_instruction(ex_invalid_instruction),
         .ex_inst_vector(ex_inst_vector),
+        .ex_pc4(ex_pc4),
 
         .flush(clear_id_ex),
         .stall(stall_id_ex)
@@ -564,9 +572,10 @@ module hart #(
         .rs1_data(forwarded_rs1),
         .rs2_data(forwarded_rs2),
         .imm(ex_imm),
-        //.is_jal(ex_is_jal),
-        //.is_jalr(ex_is_jalr),
-        //.is_branch(ex_is_branch),
+        .is_jal(ex_is_jal),
+        .is_jalr(ex_is_jalr),
+        .is_lui(ex_is_lui),
+        .ex_pc4(ex_pc4),
         //.is_ebreak(ex_is_ebreak),
         .alu_result(alu_result),
         .alu_eq(alu_eq),
@@ -574,7 +583,8 @@ module hart #(
         .alu_n(alu_n),
         .alu_z(alu_z),
         .alu_v(alu_v),
-        .alu_c(alu_c)
+        .alu_c(alu_c),
+        .ex_rslt_data(ex_rslt_data)
     );
 
     assign ex_regwrite =
@@ -589,15 +599,10 @@ module hart #(
         ex_is_jalr) &&
         (ex_rd_addr != 5'd0);
 
-    assign ex_id_forwarding_data = ex_is_lui ? ex_imm :
-                                   (ex_is_jal || ex_is_jalr) ?
-                                    ex_pc + 32'd4 :
-                                   alu_result;
+    assign ex_id_forwarding_data = ex_rslt_data;
 
     // data used for ex-ex forwarding right after ex/mem pipe
-    assign forwarded_data = mem_inst_vector[3] ? mem_imm :
-                            (mem_is_jal || mem_is_jalr) ? mem_pc + 32'd4 :
-                            mem_alu_result;
+    assign forwarded_data = mem_rslt_data;
 
     // Preserve operands forwarded from WB while EX is frozen.
     reg held_rs1_valid, held_rs2_valid;
@@ -660,6 +665,8 @@ module hart #(
         .ex_rs2_addr(ex_rs2_addr),
         .ex_flag(ex_flag),
         .ex_rd_addr(ex_rd_addr),
+        .ex_pc4(ex_pc4),
+        .ex_rslt_data(ex_rslt_data),
 
         .mem_flag(ex_mem_flgs),
         .mem_pc(mem_pc),
@@ -685,6 +692,8 @@ module hart #(
         .mem_rs2_addr(mem_rs2_addr),
         .mem_rd_addr(mem_rd_addr),
         .mem_inst_vector(mem_inst_vector),
+        .mem_pc4(mem_pc4),
+        .mem_rslt_data(mem_rslt_data),
 
         .flush(clear_ex_mem),
         .stall(stall_ex_mem)
@@ -748,12 +757,7 @@ module hart #(
         .memory_misaligned(memory_misaligned)
     );
 
-    assign mem_rd_data =
-        mem_is_lui ? mem_imm :
-        (mem_is_jal || mem_is_jalr) ?
-            (mem_pc + 32'd4) :
-        mem_is_load ? load_data :
-        mem_alu_result;
+    assign mem_rd_data = mem_is_load ? load_data : mem_rslt_data;
     
     // after memory access, we enter final pipe into write back stage
     mem_wb_pipline mem_wb_inst (
@@ -789,6 +793,7 @@ module hart #(
         .mem_dmem_wdata(dmem_wdata_wire),
         .mem_dmem_rdata(dcache_rdata),
         .mem_rd_data(mem_rd_data),
+        .mem_pc4(mem_pc4),
 
         .wb_mem_pc(wb_mem_pc),
         .wb_pc_rslt(wb_pc_rslt),
@@ -817,6 +822,7 @@ module hart #(
         .wb_dmem_rdata(wb_dmem_rdata),
         .wb_inst_vector(wb_inst_vector),
         .wb_rd_data(wb_rd_data),
+        .wb_pc4(wb_pc4),
 
         .flush(clear_mem_wb),
         .stall(stall_mem_wb)
