@@ -336,8 +336,8 @@ module hart #(
     wire [31:0] icache_addr, icache_rdata, dcache_rdata;
     wire mem_wait;
 
-    // Prefetcher owns the fetch PC and the icache request. It fills a
-    // 2-entry buffer ahead of IF/ID and holds the address across a miss.
+    // Prefetcher fills 2-instruction groups from the icache. fetch issues
+    // them one per cycle and the next pair fills during that time.
     fetch #(
         .RESET_ADDR(RESET_ADDR)
     ) fetch_inst (

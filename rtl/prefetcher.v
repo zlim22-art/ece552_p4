@@ -1,12 +1,14 @@
 `default_nettype none
 
-// Next-line instruction prefetcher.
+// Fills groups of 2 instructions from the instruction cache.
 //
-// Keeps up to two instructions that the pipeline has not accepted yet and
-// asks the instruction cache for the following word while those sit in the
-// buffer. A cache hit is bypassed the same cycle when the buffer is empty,
-// matching the old demand-fetch timing. On a miss the requested address is
-// held until o_busy falls. A redirect drops the buffer and any in-flight line.
+// A cache line is 16 bytes. The word inside that line is addr[3:2], which
+// the cache uses as offset_in. Each request is the full instruction address,
+// so a pair that starts mid-line wraps onto the next line.
+//
+// The completed pair is held here until fetch takes it. Fetch then issues
+// the two instructions one at a time, while this module fills the next pair
+// into the temporary registers.
 module prefetcher #(
     parameter RESET_ADDR = 32'h0000_0000
 ) (
@@ -15,108 +17,109 @@ module prefetcher #(
 
     input  wire        redirect,
     input  wire [31:0] next_pc,
-    // Pipeline can capture if_pc/if_inst this cycle (IF/ID not full, not flushing).
-    input  wire        pipe_ready,
+    // Fetch latched the pair presented on grp_* this cycle.
+    input  wire        group_taken,
 
     input  wire        cache_busy,
     input  wire [31:0] cache_rdata,
     output wire [31:0] cache_addr,
     output wire        cache_ren,
 
-    output wire        if_valid,
-    output wire [31:0] if_pc,
-    output wire [31:0] if_inst
+    output wire        group_valid,
+    output wire [31:0] grp_pc0,
+    output wire [31:0] grp_pc1,
+    output wire [31:0] grp_inst0,
+    output wire [31:0] grp_inst1
 );
-    reg [1:0]  count;
-    reg [31:0] req_pc;
+    reg [31:0] fill_base;
     reg [31:0] restart_pc;
+    reg        filled;
+    reg        group_full;
     reg        outstanding;
-    reg [31:0] outstanding_pc;
     reg        discard;
+    reg [31:0] outstanding_pc;
 
-    reg [31:0] q_pc0, q_pc1;
-    reg [31:0] q_inst0, q_inst1;
+    reg [31:0] t_pc0, t_pc1;
+    reg [31:0] t_inst0, t_inst1;
+
+    // Word offset inside the 16-byte line, plus a carry into the next line.
+    wire [3:0] word_sum   = {2'b00, fill_base[3:2]} + {3'b000, filled};
+    wire [1:0] offset_in  = word_sum[1:0];
+    wire       line_carry = word_sum[2];
+    wire [27:0] line_id   = fill_base[31:4] + {27'b0, line_carry};
+    wire [31:0] req_addr  = {line_id, offset_in, 2'b00};
 
     wire arrive_hit  = cache_ren && !cache_busy;
     wire arrive_miss = outstanding && !cache_busy && !discard;
     wire arrive      = arrive_hit || arrive_miss;
-    wire [31:0] arrive_pc = outstanding ? outstanding_pc : req_pc;
+    wire [31:0] arrive_pc = outstanding ? outstanding_pc : req_addr;
+    wire last_arriving = arrive && filled && !group_full && !redirect;
 
-    assign cache_ren  = rst_n && !redirect && !outstanding && (count != 2'd2);
-    assign cache_addr = outstanding ? outstanding_pc : req_pc;
+    assign cache_ren  = rst_n && !redirect && !outstanding && !group_full && !discard;
+    assign cache_addr = outstanding ? outstanding_pc : req_addr;
 
-    assign if_valid = rst_n && !redirect && ((count != 2'd0) || arrive);
-    assign if_pc    = (count != 2'd0) ? q_pc0 : arrive_pc;
-    assign if_inst  = (count != 2'd0) ? q_inst0 : cache_rdata;
-
-    wire take = pipe_ready && if_valid;
+    assign group_valid = rst_n && !redirect && (group_full || last_arriving);
+    assign grp_pc0     = t_pc0;
+    assign grp_pc1     = last_arriving ? arrive_pc : t_pc1;
+    assign grp_inst0   = t_inst0;
+    assign grp_inst1   = last_arriving ? cache_rdata : t_inst1;
 
     always @(posedge clk) begin
         if (!rst_n) begin
-            count           <= 2'd0;
-            req_pc          <= RESET_ADDR;
-            restart_pc      <= RESET_ADDR;
-            outstanding     <= 1'b0;
-            outstanding_pc  <= RESET_ADDR;
-            discard         <= 1'b0;
-            q_pc0           <= 32'b0;
-            q_pc1           <= 32'b0;
-            q_inst0         <= 32'b0;
-            q_inst1         <= 32'b0;
+            fill_base      <= RESET_ADDR;
+            restart_pc     <= RESET_ADDR;
+            filled         <= 1'b0;
+            group_full     <= 1'b0;
+            outstanding    <= 1'b0;
+            discard        <= 1'b0;
+            outstanding_pc <= RESET_ADDR;
+            t_pc0          <= 32'b0;
+            t_pc1          <= 32'b0;
+            t_inst0        <= 32'b0;
+            t_inst1        <= 32'b0;
         end else if (redirect) begin
-            count      <= 2'd0;
+            group_full <= 1'b0;
+            filled     <= 1'b0;
             restart_pc <= next_pc;
             if (outstanding && cache_busy) begin
                 discard <= 1'b1;
             end else begin
                 outstanding <= 1'b0;
                 discard     <= 1'b0;
-                req_pc      <= next_pc;
+                fill_base   <= next_pc;
             end
-        end else begin
-            if (cache_ren && cache_busy) begin
-                outstanding    <= 1'b1;
-                outstanding_pc <= req_pc;
-            end else if (outstanding && !cache_busy) begin
-                outstanding <= 1'b0;
-                discard     <= 1'b0;
-                if (!discard)
-                    req_pc <= outstanding_pc + 32'd4;
-                else
-                    req_pc <= restart_pc;
-            end else if (arrive_hit) begin
-                req_pc <= req_pc + 32'd4;
+        end else if (group_taken && last_arriving) begin
+            // Fetch took the pair on the same cycle the 2nd word arrived.
+            group_full  <= 1'b0;
+            filled      <= 1'b0;
+            fill_base   <= fill_base + 32'd8;
+            outstanding <= 1'b0;
+            discard     <= 1'b0;
+        end else if (group_taken) begin
+            group_full <= 1'b0;
+            filled     <= 1'b0;
+        end else if (arrive && !discard) begin
+            outstanding <= 1'b0;
+            if (!filled) begin
+                t_pc0   <= arrive_pc;
+                t_inst0 <= cache_rdata;
+                filled  <= 1'b1;
+            end else begin
+                t_pc1      <= arrive_pc;
+                t_inst1    <= cache_rdata;
+                filled     <= 1'b0;
+                group_full <= 1'b1;
+                fill_base  <= fill_base + 32'd8;
             end
-
-            if (take && arrive) begin
-                if (count == 2'd1) begin
-                    q_pc0   <= arrive_pc;
-                    q_inst0 <= cache_rdata;
-                end else if (count == 2'd2) begin
-                    q_pc0   <= q_pc1;
-                    q_inst0 <= q_inst1;
-                    q_pc1   <= arrive_pc;
-                    q_inst1 <= cache_rdata;
-                end
-            end else if (take && !arrive) begin
-                if (count == 2'd1) begin
-                    count <= 2'd0;
-                end else if (count == 2'd2) begin
-                    q_pc0   <= q_pc1;
-                    q_inst0 <= q_inst1;
-                    count   <= 2'd1;
-                end
-            end else if (!take && arrive && !discard) begin
-                if (count == 2'd0) begin
-                    q_pc0   <= arrive_pc;
-                    q_inst0 <= cache_rdata;
-                    count   <= 2'd1;
-                end else if (count == 2'd1) begin
-                    q_pc1   <= arrive_pc;
-                    q_inst1 <= cache_rdata;
-                    count   <= 2'd2;
-                end
-            end
+        end else if (cache_ren && cache_busy) begin
+            outstanding    <= 1'b1;
+            outstanding_pc <= req_addr;
+        end else if (outstanding && !cache_busy && discard) begin
+            outstanding <= 1'b0;
+            discard     <= 1'b0;
+            filled      <= 1'b0;
+            group_full  <= 1'b0;
+            fill_base   <= restart_pc;
         end
     end
 
