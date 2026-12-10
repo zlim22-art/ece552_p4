@@ -1,4 +1,3 @@
-
 `default_nettype none
 
 module hart #(
@@ -186,7 +185,7 @@ module hart #(
     wire [31:0] pc;
     wire [31:0] if_inst;
     wire [31:0] if_predicted_next_pc;
-    wire [3:0] if_prediction_index;
+    wire [5:0] if_prediction_index;
     wire if_valid;
 
     // decode
@@ -202,7 +201,7 @@ module hart #(
     wire [31:0] id_pc;
     wire [31:0] id_inst;
     wire [31:0] id_predicted_next_pc;
-    wire [3:0] id_prediction_index;
+    wire [5:0] id_prediction_index;
     wire [4:0]  id_rs1_addr;
     wire [4:0]  id_rs2_addr;
     

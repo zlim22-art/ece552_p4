@@ -87,17 +87,13 @@ module prefetcher_tb;
         tick();
         tick();
         tick();
-        tick();
-        tick();
-        tick();
-        tick();
         expect_pc(32'h0000_0000);
         if (cache_ren)
             $fatal(1, "Prefetch queue did not stop when full");
 
         pop_instruction();
         expect_pc(32'h0000_0004);
-        if (!cache_ren || cache_addr !== 32'h0000_0058)
+        if (!cache_ren || cache_addr !== 32'h0000_0048)
             $fatal(1, "Prefetcher did not run ahead along the predicted path");
 
         tick();

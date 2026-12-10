@@ -1,5 +1,5 @@
 module if_id_pipline #(
-    parameter TABLE_BITS = 4
+    parameter TABLE_BITS = 6
 ) (
     input clk,
     input rst_n,

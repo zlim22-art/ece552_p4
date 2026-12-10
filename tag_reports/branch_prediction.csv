@@ -1,4 +1,4 @@
-﻿"Test","Cycles","Instructions","CPI"
-"cache_trash","1621","1419","1.142354"
-"insertion","117838","78566","1.499860"
-"matrrix_tranpsose","18319","7599","2.410712"
+Test,Cycles,Instructions,CPI
+cache_trash,1621,1419,1.142354
+insertion,117838,78566,1.499860
+matrrix_tranpsose,18319,7599,2.410712

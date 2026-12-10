@@ -159,31 +159,37 @@ module ins_cache (
         end
     end
 
-    genvar g_idx;
-    generate
-        for (g_idx = 0; g_idx < DEPTH; g_idx = g_idx + 1) begin : gen_meta_sets
-            always @(posedge i_clk) begin
-                if (i_rst) begin
-                    valid[g_idx]     <= 4'b0000;
-                    level0[g_idx]    <= 2'b00;
-                    level1[g_idx]    <= 2'b01;
-                    level2[g_idx]    <= 2'b10;
-                    pop_level[g_idx] <= 2'b11;
-                end else if (write_enable_to_cache && (g_idx == set_in)) begin
-                    valid[g_idx]     <= next_valid;
-                    level0[g_idx]    <= next_level_0;
-                    level1[g_idx]    <= next_level_1;
-                    level2[g_idx]    <= next_level_2;
-                    pop_level[g_idx] <= next_pop_level;
-                end else if (push_level_only && (g_idx == set_in)) begin
-                    level0[g_idx]    <= next_level_0;
-                    level1[g_idx]    <= next_level_1;
-                    level2[g_idx]    <= next_level_2;
-                    pop_level[g_idx] <= next_pop_level;
-                end
-            end
+    always @(posedge i_clk) begin
+        if (i_rst) begin
+            valid[0]  <= 4'b0000; level0[0]  <= 2'b00; level1[0]  <= 2'b01; level2[0]  <= 2'b10; pop_level[0]  <= 2'b11;
+            valid[1]  <= 4'b0000; level0[1]  <= 2'b00; level1[1]  <= 2'b01; level2[1]  <= 2'b10; pop_level[1]  <= 2'b11;
+            valid[2]  <= 4'b0000; level0[2]  <= 2'b00; level1[2]  <= 2'b01; level2[2]  <= 2'b10; pop_level[2]  <= 2'b11;
+            valid[3]  <= 4'b0000; level0[3]  <= 2'b00; level1[3]  <= 2'b01; level2[3]  <= 2'b10; pop_level[3]  <= 2'b11;
+            valid[4]  <= 4'b0000; level0[4]  <= 2'b00; level1[4]  <= 2'b01; level2[4]  <= 2'b10; pop_level[4]  <= 2'b11;
+            valid[5]  <= 4'b0000; level0[5]  <= 2'b00; level1[5]  <= 2'b01; level2[5]  <= 2'b10; pop_level[5]  <= 2'b11;
+            valid[6]  <= 4'b0000; level0[6]  <= 2'b00; level1[6]  <= 2'b01; level2[6]  <= 2'b10; pop_level[6]  <= 2'b11;
+            valid[7]  <= 4'b0000; level0[7]  <= 2'b00; level1[7]  <= 2'b01; level2[7]  <= 2'b10; pop_level[7]  <= 2'b11;
+            valid[8]  <= 4'b0000; level0[8]  <= 2'b00; level1[8]  <= 2'b01; level2[8]  <= 2'b10; pop_level[8]  <= 2'b11;
+            valid[9]  <= 4'b0000; level0[9]  <= 2'b00; level1[9]  <= 2'b01; level2[9]  <= 2'b10; pop_level[9]  <= 2'b11;
+            valid[10] <= 4'b0000; level0[10] <= 2'b00; level1[10] <= 2'b01; level2[10] <= 2'b10; pop_level[10] <= 2'b11;
+            valid[11] <= 4'b0000; level0[11] <= 2'b00; level1[11] <= 2'b01; level2[11] <= 2'b10; pop_level[11] <= 2'b11;
+            valid[12] <= 4'b0000; level0[12] <= 2'b00; level1[12] <= 2'b01; level2[12] <= 2'b10; pop_level[12] <= 2'b11;
+            valid[13] <= 4'b0000; level0[13] <= 2'b00; level1[13] <= 2'b01; level2[13] <= 2'b10; pop_level[13] <= 2'b11;
+            valid[14] <= 4'b0000; level0[14] <= 2'b00; level1[14] <= 2'b01; level2[14] <= 2'b10; pop_level[14] <= 2'b11;
+            valid[15] <= 4'b0000; level0[15] <= 2'b00; level1[15] <= 2'b01; level2[15] <= 2'b10; pop_level[15] <= 2'b11;
+        end else if (write_enable_to_cache) begin
+            valid[set_in]     <= next_valid;
+            level0[set_in]    <= next_level_0;
+            level1[set_in]    <= next_level_1;
+            level2[set_in]    <= next_level_2;
+            pop_level[set_in] <= next_pop_level;
+        end else if (push_level_only) begin
+            level0[set_in]    <= next_level_0;
+            level1[set_in]    <= next_level_1;
+            level2[set_in]    <= next_level_2;
+            pop_level[set_in] <= next_pop_level;
         end
-    endgenerate
+    end
 
     wire hit_way_0 = valid[set_in][0] && (tags0_w == tag_in);
     wire hit_way_1 = valid[set_in][1] && (tags1_w == tag_in);

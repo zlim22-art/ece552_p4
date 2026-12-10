@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -e
 
-RTL_DIR="/ece552/ece552_p4/rtl"
-TB_FILE="/ece552/ece552_p4/tb/tb.v"
-MEM_DIR="/ece552/ece552_p4/mem_files"
+RTL_DIR="/ece552_p4/rtl"
+TB_FILE="/ece552_p4/tb/tb.v"
+MEM_DIR="/ece552_p4/mem_files"
 WORK_DIR="/tmp/cpi_sim"
-OUT_CSV="/ece552/ece552_p4/cpi_report.csv"
+OUT_CSV="/ece552_p4/cpi_report.csv"
 
 mkdir -p "$WORK_DIR"
 cd "$WORK_DIR"

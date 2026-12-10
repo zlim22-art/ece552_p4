@@ -4,7 +4,7 @@ set -e
 if [ "$#" -gt 0 ]; then
     FILES=("$@")
 else
-    FILES=(/ece552/ece552_p4/tests/c/*.c)
+    FILES=(/ece552_p4/tests/c/*.c)
 fi
 
 cat << 'CRT' > /tmp/crt0.S
@@ -36,7 +36,7 @@ LD
 for SRC in "${FILES[@]}"; do
     [ -e "$SRC" ] || continue
     NAME=$(basename "$SRC" .c)
-    OUT="/ece552/ece552_p4/mem_files/${NAME}.mem"
+    OUT="/ece552_p4/mem_files/${NAME}.mem"
 
     riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32 -O2 -fno-inline -nostdlib -nostartfiles \
         -T /tmp/link.ld /tmp/crt0.S "$SRC" -o /tmp/bench.elf

@@ -1,0 +1,4 @@
+Test,Cycles,Instructions,CPI
+cache_trash,1643,1419,1.157858
+insertion,118160,78566,1.503958
+matrrix_tranpsose,18409,7599,2.422556

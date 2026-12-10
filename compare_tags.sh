@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -e
 
-REPO_DIR="/ece552/ece552_p4"
-MEM_DIR="/ece552/ece552_p4/mem_files"
-OUT_DIR="/ece552/ece552_p4/tag_reports"
+REPO_DIR="/ece552_p4"
+MEM_DIR="/ece552_p4/mem_files"
+OUT_DIR="/ece552_p4/tag_reports"
 WORK_BASE="/tmp/cpi_tag_bench"
 
 if [ "$#" -gt 0 ]; then
@@ -27,7 +27,7 @@ for tag in "${TAGS[@]}"; do
     git -C "$REPO_DIR" worktree add --detach "$WT_DIR" "$tag" >/dev/null
 
     cd "$SIM_DIR"
-    iverilog -g2012 -o sim.vvp "$WT_DIR/rtl"/*.v "/ece552/ece552_p4/tb/tb.v"
+    iverilog -g2012 -o sim.vvp "$WT_DIR/rtl"/*.v "/ece552_p4/tb/tb.v"
 
     echo "Test,Cycles,Instructions,CPI" > "$CSV_FILE"
     for mem in "$MEM_DIR"/*.mem; do
