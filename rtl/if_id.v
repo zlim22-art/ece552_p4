@@ -1,4 +1,6 @@
-module if_id_pipline(
+module if_id_pipline #(
+    parameter TABLE_BITS = 4
+) (
     input clk,
     input rst_n,
     input wire stall,
@@ -6,12 +8,12 @@ module if_id_pipline(
     input [31:0] if_pc,
     input [31:0] if_inst,
     input [31:0] if_predicted_next_pc,
-    input [4:0] if_prediction_index,
+    input [TABLE_BITS-1:0] if_prediction_index,
     input wire if_valid,
     output reg [31:0] id_pc,
     output reg [31:0] id_inst,
     output reg [31:0] id_predicted_next_pc,
-    output reg [4:0] id_prediction_index,
+    output reg [TABLE_BITS-1:0] id_prediction_index,
     output reg id_valid,
     output wire buffer_full,
     input wire [31:0] pc_plus4,
@@ -21,7 +23,7 @@ module if_id_pipline(
     reg [31:0] buffer_pc;
     reg [31:0] buffer_inst;
     reg [31:0] buffer_predicted_next_pc;
-    reg [4:0] buffer_prediction_index;
+    reg [TABLE_BITS-1:0] buffer_prediction_index;
     reg [31:0] buffer_pc4;
     reg buffer_valid;
 
@@ -33,12 +35,12 @@ module if_id_pipline(
             id_pc <= 32'b0;
             id_inst <= 32'h00000000;
             id_predicted_next_pc <= 32'b0;
-            id_prediction_index <= 5'b0;
+            id_prediction_index <= {TABLE_BITS{1'b0}};
             id_valid <= 1'b0;
             buffer_pc    <= 32'b0;
             buffer_inst  <= 32'b0;
             buffer_predicted_next_pc <= 32'b0;
-            buffer_prediction_index <= 5'b0;
+            buffer_prediction_index <= {TABLE_BITS{1'b0}};
             buffer_valid <= 1'b0;
             id_pc4       <= 32'b0;
         end
@@ -46,12 +48,12 @@ module if_id_pipline(
             id_pc <= 32'b0;
             id_inst <= 32'h00000000;
             id_predicted_next_pc <= 32'b0;
-            id_prediction_index <= 5'b0;
+            id_prediction_index <= {TABLE_BITS{1'b0}};
             id_valid <= 1'b0;
             buffer_pc    <= 32'b0;
             buffer_inst  <= 32'b0;
             buffer_predicted_next_pc <= 32'b0;
-            buffer_prediction_index <= 5'b0;
+            buffer_prediction_index <= {TABLE_BITS{1'b0}};
             buffer_valid <= 1'b0;
             id_pc4       <= 32'b0;
         end

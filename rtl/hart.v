@@ -186,7 +186,7 @@ module hart #(
     wire [31:0] pc;
     wire [31:0] if_inst;
     wire [31:0] if_predicted_next_pc;
-    wire [4:0] if_prediction_index;
+    wire [3:0] if_prediction_index;
     wire if_valid;
 
     // decode
@@ -202,7 +202,7 @@ module hart #(
     wire [31:0] id_pc;
     wire [31:0] id_inst;
     wire [31:0] id_predicted_next_pc;
-    wire [4:0] id_prediction_index;
+    wire [3:0] id_prediction_index;
     wire [4:0]  id_rs1_addr;
     wire [4:0]  id_rs2_addr;
     
@@ -247,8 +247,8 @@ module hart #(
     wire id_redirect_raw;
     wire [31:0] id_next_pc;
     wire id_redirect;
+    wire id_control_resolve;
     wire predictor_resolve;
-    wire [31:0] predictor_target;
     wire [10:0] ex_inst_vector;
 
     // memory 
@@ -332,11 +332,10 @@ module hart #(
     wire [31:0] forwarded_rs1, forwarded_rs2;
     wire [31:0] forwarded_data;
 
-    reg inst_pending, discard_pending, dmem_pending;
-    reg [31:0] requested_pc;
-    wire ifid_buffer_full, fetch_accepted;
+    reg dmem_pending;
+    wire ifid_buffer_full, fetch_ready;
     wire icache_busy, dcache_busy, icache_req;
-    wire [31:0] icache_addr, dcache_rdata;
+    wire [31:0] icache_addr, icache_rdata, dcache_rdata;
     wire mem_wait;
 
     // pc control to decode signals
@@ -360,17 +359,20 @@ module hart #(
     ) fetch_inst (
         .clk(i_clk),
         .rst_n(~i_rst),
-        .stall(!fetch_accepted),
         .redirect(id_redirect),
         .next_pc(id_next_pc),
+        .pipe_ready(fetch_ready),
+        .cache_busy(icache_busy),
+        .cache_rdata(icache_rdata),
         .resolve_valid(predictor_resolve),
-        .resolve_conditional(is_branch),
-        .resolve_taken(is_branch ? id_redirect_raw : 1'b1),
-        .resolve_pc(id_pc),
-        .resolve_target(predictor_target),
-        .resolve_prediction_index(id_prediction_index),
+        .resolve_taken(id_redirect_raw),
+        .resolve_index(id_prediction_index),
         .current_pc(pc),
         .pc_plus4(pc_plus4),
+        .if_valid(if_valid),
+        .if_inst(if_inst),
+        .cache_addr(icache_addr),
+        .cache_ren(icache_req),
         .predicted_next_pc(if_predicted_next_pc),
         .prediction_index(if_prediction_index)
     );
@@ -388,49 +390,14 @@ module hart #(
         .o_res_rdata(dcache_rdata)
     );
 
-    assign icache_addr = inst_pending ? requested_pc : pc;
-
-    assign icache_req = !i_rst && 
-        !inst_pending &&
-        !ifid_buffer_full && 
-        !clear_if_id && 
-        !id_redirect;
-
-    assign if_valid = !i_rst && 
-        !icache_busy &&
-        (icache_req || inst_pending) && 
-        !discard_pending && 
-        !id_redirect;
-
-    assign fetch_accepted = if_valid && 
-        !ifid_buffer_full && 
-        !clear_if_id;
-
-    always @(posedge i_clk) begin
-        if (i_rst) begin
-            inst_pending <= 1'b0;
-            discard_pending <= 1'b0;
-            requested_pc <= RESET_ADDR;
-        end else begin
-            if (icache_req && icache_busy) begin
-                inst_pending <= 1'b1;
-                requested_pc <= pc;
-            end
-            if (inst_pending && !icache_busy) begin
-                inst_pending <= 1'b0;
-                discard_pending <= 1'b0;
-            end else if (inst_pending && id_redirect) begin
-                discard_pending <= 1'b1;
-            end
-        end
-    end
+    assign fetch_ready = !ifid_buffer_full && !clear_if_id;
 
     // then we go into the instruction fetch pipe where stalling or flushing can occur
     if_id_pipline if_id_inst (
         .clk(i_clk),
         .rst_n(~i_rst),
         
-        .if_pc(icache_addr),
+        .if_pc(pc),
         .if_inst(if_inst),
         .if_predicted_next_pc(if_predicted_next_pc),
         .if_prediction_index(if_prediction_index),
@@ -466,13 +433,14 @@ module hart #(
     //     (is_branch && ((id_ex_match2 && !ex_id_forwarding_rs2) || (!id_ex_match2 && (id_mem_match2 || id_wb_match2))))
     // );
 
-    assign predictor_resolve = id_valid &&
+    assign id_control_resolve = id_valid &&
+        !stall_if_id &&
         !id_resolve_hazard &&
         !mem_wait &&
         (is_branch || is_jal || is_jalr) &&
         !invalid_instruction;
-    assign predictor_target = is_branch ? (id_pc + imm) : id_next_pc;
-    assign id_redirect = predictor_resolve &&
+    assign predictor_resolve = id_control_resolve && is_branch;
+    assign id_redirect = id_control_resolve &&
         (id_next_pc != id_predicted_next_pc);
 
     // after first pipe, we decode to find out what the instruction is
@@ -759,7 +727,7 @@ module hart #(
         .o_busy(icache_busy), .i_req_addr(icache_addr),
         .i_req_ren(icache_req), .i_req_wen(1'b0),
         .i_req_mask(4'b1111), .i_req_wdata(32'd0),
-        .o_res_rdata(if_inst)
+        .o_res_rdata(icache_rdata)
     );
 
     // this is where data memory is accessed and load data is generated. This is also where misaligned memory access is detected
