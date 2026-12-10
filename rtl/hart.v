@@ -185,6 +185,8 @@ module hart #(
     // fetch
     wire [31:0] pc;
     wire [31:0] if_inst;
+    wire [31:0] if_predicted_next_pc;
+    wire [4:0] if_prediction_index;
     wire if_valid;
 
     // decode
@@ -199,6 +201,8 @@ module hart #(
     
     wire [31:0] id_pc;
     wire [31:0] id_inst;
+    wire [31:0] id_predicted_next_pc;
+    wire [4:0] id_prediction_index;
     wire [4:0]  id_rs1_addr;
     wire [4:0]  id_rs2_addr;
     
@@ -243,6 +247,8 @@ module hart #(
     wire id_redirect_raw;
     wire [31:0] id_next_pc;
     wire id_redirect;
+    wire predictor_resolve;
+    wire [31:0] predictor_target;
     wire [10:0] ex_inst_vector;
 
     // memory 
@@ -357,8 +363,16 @@ module hart #(
         .stall(!fetch_accepted),
         .redirect(id_redirect),
         .next_pc(id_next_pc),
+        .resolve_valid(predictor_resolve),
+        .resolve_conditional(is_branch),
+        .resolve_taken(is_branch ? id_redirect_raw : 1'b1),
+        .resolve_pc(id_pc),
+        .resolve_target(predictor_target),
+        .resolve_prediction_index(id_prediction_index),
         .current_pc(pc),
-        .pc_plus4(pc_plus4)
+        .pc_plus4(pc_plus4),
+        .predicted_next_pc(if_predicted_next_pc),
+        .prediction_index(if_prediction_index)
     );
 
     data_cache cache_data (
@@ -418,11 +432,15 @@ module hart #(
         
         .if_pc(icache_addr),
         .if_inst(if_inst),
+        .if_predicted_next_pc(if_predicted_next_pc),
+        .if_prediction_index(if_prediction_index),
         .if_valid(if_valid),
         .pc_plus4(pc_plus4),
 
         .id_pc(id_pc),
         .id_inst(id_inst),
+        .id_predicted_next_pc(id_predicted_next_pc),
+        .id_prediction_index(id_prediction_index),
         .id_valid(id_valid),
         .id_pc4(id_pc4),
 
@@ -448,7 +466,14 @@ module hart #(
     //     (is_branch && ((id_ex_match2 && !ex_id_forwarding_rs2) || (!id_ex_match2 && (id_mem_match2 || id_wb_match2))))
     // );
 
-    assign id_redirect = id_valid && id_redirect_raw && !id_resolve_hazard && !mem_wait;
+    assign predictor_resolve = id_valid &&
+        !id_resolve_hazard &&
+        !mem_wait &&
+        (is_branch || is_jal || is_jalr) &&
+        !invalid_instruction;
+    assign predictor_target = is_branch ? (id_pc + imm) : id_next_pc;
+    assign id_redirect = predictor_resolve &&
+        (id_next_pc != id_predicted_next_pc);
 
     // after first pipe, we decode to find out what the instruction is
     decode decode_inst (
