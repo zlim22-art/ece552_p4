@@ -441,7 +441,7 @@ module hart #(
         !invalid_instruction;
     assign predictor_resolve = id_control_resolve && is_branch;
     assign id_redirect = id_control_resolve &&
-        (id_next_pc != id_predicted_next_pc);
+        ((id_next_pc != id_predicted_next_pc) || is_jalr);
 
     // after first pipe, we decode to find out what the instruction is
     decode decode_inst (

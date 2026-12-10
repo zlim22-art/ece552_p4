@@ -28,6 +28,11 @@ module fetch #(
     wire candidate_valid;
     wire [31:0] candidate_next_pc;
     wire [TABLE_BITS-1:0] candidate_index;
+    wire [31:0] prefetch_response_pc;
+    wire [31:0] prefetch_response_inst;
+    wire [31:0] prefetch_next_pc;
+    wire [TABLE_BITS-1:0] prefetch_index;
+    wire prefetch_indirect;
     wire take;
     wire candidate_ready;
     wire accept;
@@ -48,6 +53,8 @@ module fetch #(
     assign pc_plus4 = slot_pc + 32'd4;
     assign predicted_next_pc = slot_next_pc;
     assign prediction_index = slot_index;
+    assign prefetch_indirect =
+        prefetch_response_inst[6:0] == 7'b1100111;
 
     prefetcher #(
         .RESET_ADDR(RESET_ADDR)
@@ -57,14 +64,20 @@ module fetch #(
         .redirect(redirect),
         .redirect_pc(next_pc),
         .slot_taken(accept),
-        .predicted_next_pc(candidate_next_pc),
+        .prefetch_next_pc(prefetch_next_pc),
+        .prefetch_index(prefetch_index),
+        .prefetch_indirect(prefetch_indirect),
         .cache_busy(cache_busy),
         .cache_rdata(cache_rdata),
         .cache_addr(cache_addr),
         .cache_ren(cache_ren),
         .instruction_valid(candidate_valid),
         .instruction_pc(candidate_pc),
-        .instruction_data(candidate_inst)
+        .instruction_data(candidate_inst),
+        .instruction_next_pc(candidate_next_pc),
+        .instruction_index(candidate_index),
+        .prefetch_response_pc(prefetch_response_pc),
+        .prefetch_response_inst(prefetch_response_inst)
     );
 
     branch_predictor #(
@@ -72,10 +85,10 @@ module fetch #(
     ) branch_predictor_inst (
         .i_clk(clk),
         .i_rst(!rst_n),
-        .i_fetch_pc(candidate_pc),
-        .i_fetch_inst(candidate_inst),
-        .o_pred_next_pc(candidate_next_pc),
-        .o_pred_index(candidate_index),
+        .i_fetch_pc(prefetch_response_pc),
+        .i_fetch_inst(prefetch_response_inst),
+        .o_pred_next_pc(prefetch_next_pc),
+        .o_pred_index(prefetch_index),
         .i_update_valid(resolve_valid),
         .i_update_index(resolve_index),
         .i_update_taken(resolve_taken)
