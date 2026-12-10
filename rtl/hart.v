@@ -183,7 +183,7 @@ module hart #(
 `endif
 );
     // fetch
-    wire [31:0] pc;
+    wire [31:0] if_pc;
     wire [31:0] if_inst;
     wire if_valid;
 
@@ -330,24 +330,30 @@ module hart #(
     wire [31:0] forwarded_rs1, forwarded_rs2;
     wire [31:0] forwarded_data;
 
-    reg inst_pending, discard_pending, dmem_pending;
-    reg [31:0] requested_pc;
-    wire ifid_buffer_full, fetch_accepted;
+    reg dmem_pending;
+    wire ifid_buffer_full;
     wire icache_busy, dcache_busy, icache_req;
-    wire [31:0] icache_addr, dcache_rdata;
+    wire [31:0] icache_addr, icache_rdata, dcache_rdata;
     wire mem_wait;
 
-    // first we fetch
+    // Prefetcher owns the fetch PC and the icache request. It fills a
+    // 2-entry buffer ahead of IF/ID and holds the address across a miss.
     fetch #(
         .RESET_ADDR(RESET_ADDR)
     ) fetch_inst (
         .clk(i_clk),
         .rst_n(~i_rst),
-        .stall(!fetch_accepted),
         .redirect(id_redirect),
         .next_pc(id_next_pc),
-        .current_pc(pc),
-        .pc_plus4(pc_plus4)
+        .pipe_ready(!ifid_buffer_full && !clear_if_id),
+        .cache_busy(icache_busy),
+        .cache_rdata(icache_rdata),
+        .current_pc(if_pc),
+        .pc_plus4(pc_plus4),
+        .if_valid(if_valid),
+        .if_inst(if_inst),
+        .cache_addr(icache_addr),
+        .cache_ren(icache_req)
     );
 
     cache cache_data (
@@ -363,49 +369,12 @@ module hart #(
         .o_res_rdata(dcache_rdata)
     );
 
-    assign icache_addr = inst_pending ? requested_pc : pc;
-
-    assign icache_req = !i_rst && 
-        !inst_pending &&
-        !ifid_buffer_full && 
-        !clear_if_id && 
-        !id_redirect;
-
-    assign if_valid = !i_rst && 
-        !icache_busy &&
-        (icache_req || inst_pending) && 
-        !discard_pending && 
-        !id_redirect;
-
-    assign fetch_accepted = if_valid && 
-        !ifid_buffer_full && 
-        !clear_if_id;
-
-    always @(posedge i_clk) begin
-        if (i_rst) begin
-            inst_pending <= 1'b0;
-            discard_pending <= 1'b0;
-            requested_pc <= RESET_ADDR;
-        end else begin
-            if (icache_req && icache_busy) begin
-                inst_pending <= 1'b1;
-                requested_pc <= pc;
-            end
-            if (inst_pending && !icache_busy) begin
-                inst_pending <= 1'b0;
-                discard_pending <= 1'b0;
-            end else if (inst_pending && id_redirect) begin
-                discard_pending <= 1'b1;
-            end
-        end
-    end
-
     // then we go into the instruction fetch pipe where stalling or flushing can occur
     if_id_pipline if_id_inst (
         .clk(i_clk),
         .rst_n(~i_rst),
-        
-        .if_pc(icache_addr),
+
+        .if_pc(if_pc),
         .if_inst(if_inst),
         .if_valid(if_valid),
 
@@ -695,7 +664,7 @@ module hart #(
         .o_busy(icache_busy), .i_req_addr(icache_addr),
         .i_req_ren(icache_req), .i_req_wen(1'b0),
         .i_req_mask(4'b1111), .i_req_wdata(32'd0),
-        .o_res_rdata(if_inst)
+        .o_res_rdata(icache_rdata)
     );
 
     // this is where data memory is accessed and load data is generated. This is also where misaligned memory access is detected
