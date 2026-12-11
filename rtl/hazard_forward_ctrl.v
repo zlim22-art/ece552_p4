@@ -196,7 +196,7 @@ assign id_resolve_mem_hazard = id_resolve_mem_rs1 || id_resolve_mem_rs2;
 
 assign id_resolve_hazard = id_resolves_pc &&
                            ((id_resolve_ex_hazard && ex_is_load) ||
-                            id_resolve_mem_hazard);
+                            (id_resolve_mem_hazard && mem_is_load));
     // assign inst_vector = {
     //     is_rtype,            // [10]
     //     is_itype_alu,        // [9]
