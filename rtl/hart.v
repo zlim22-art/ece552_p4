@@ -255,7 +255,6 @@ module hart #(
 
     wire [31:0] mem_pc;
     wire [31:0] mem_inst_word; 
-    wire [31:0] mem_imm;
     wire [31:0] mem_rs1_data;
     wire [31:0] mem_rs2_data;
     wire [31:0] mem_alu_result;
@@ -288,19 +287,12 @@ module hart #(
     // write-back
     wire [31:0] wb_mem_pc;
     wire [31:0] wb_pc_rslt;
-    wire [31:0] wb_imm;
-    wire [31:0] wb_load_rslt;
-    wire [31:0] wb_alu_result;
     wire [31:0] wb_inst;
     wire [4:0] wb_write_dad_addrs;
     wire [4:0] wb_rs1_addr;
     wire [4:0] wb_rs2_addr;
     wire [31:0] wb_rs1_data; 
     wire [31:0] wb_rs2_data; 
-    wire wb_is_lui;
-    wire wb_is_jal;
-    wire wb_is_jalr;
-    wire wb_is_load;
     wire wb_writes_rd;
     wire wb_valid;
     wire wb_is_ebreak;
@@ -352,7 +344,7 @@ module hart #(
     wire mem_id_forwarding_rs1;
     wire mem_id_forwarding_rs2;
 
-    wire [31:0] id_pc4, ex_pc4, mem_pc4, wb_pc4;
+    wire [31:0] id_pc4, ex_pc4;
     wire [31:0] mem_rslt_data, ex_rslt_data;
 
 
@@ -646,7 +638,6 @@ module hart #(
         
         .ex_pc(ex_pc),
         .ex_inst(ex_inst),
-        .ex_imm(ex_imm),
         .ex_rs1_data(forwarded_rs1),
         .ex_rs2_data(forwarded_rs2),
         .ex_is_auipc(ex_is_auipc),
@@ -667,13 +658,11 @@ module hart #(
         .ex_rs2_addr(ex_rs2_addr),
         .ex_flag(ex_flag),
         .ex_rd_addr(ex_rd_addr),
-        .ex_pc4(ex_pc4),
         .ex_rslt_data(ex_rslt_data),
 
         .mem_flag(ex_mem_flgs),
         .mem_pc(mem_pc),
         .mem_inst(mem_inst_word),
-        .mem_imm(mem_imm),
         .mem_rs1_data(mem_rs1_data),
         .mem_rs2_data(mem_rs2_data),
         .mem_alu_result(mem_alu_result),
@@ -694,7 +683,6 @@ module hart #(
         .mem_rs2_addr(mem_rs2_addr),
         .mem_rd_addr(mem_rd_addr),
         .mem_inst_vector(mem_inst_vector),
-        .mem_pc4(mem_pc4),
         .mem_rslt_data(mem_rslt_data),
 
         .flush(clear_ex_mem),
@@ -770,19 +758,12 @@ module hart #(
         .wb_flag(mem_wb_flgs),
         .mem_pc(mem_pc),
         .pc_rslt(mem_next_pc),
-        .imm(mem_imm),
-        .load_rslt(load_data),
-        .alu_result(mem_alu_result),
         .mem_inst(mem_inst_word),
         .write_dad_addrs(mem_rd_addr),
         .mem_rs1_addr(mem_rs1_addr),
         .mem_rs2_addr(mem_rs2_addr),
         .mem_rs1_data(mem_rs1_data),
         .mem_rs2_data(mem_rs2_data),
-        .is_lui(mem_is_lui),
-        .is_jal(mem_is_jal),
-        .is_jalr(mem_is_jalr),
-        .is_load(mem_is_load),
         .mem_regwrite(mem_regwrite && !mem_wait),
         .mem_valid(mem_valid && !mem_wait),
         .mem_is_ebreak(mem_is_ebreak),
@@ -794,23 +775,15 @@ module hart #(
         .mem_dmem_wdata(dmem_wdata_wire),
         .mem_dmem_rdata(dcache_rdata),
         .mem_rd_data(mem_rd_data),
-        .mem_pc4(mem_pc4),
 
         .wb_mem_pc(wb_mem_pc),
         .wb_pc_rslt(wb_pc_rslt),
-        .wb_imm(wb_imm),
-        .wb_load_rslt(wb_load_rslt),
-        .wb_alu_result(wb_alu_result),
         .wb_inst(wb_inst),
         .wb_write_dad_addrs(wb_write_dad_addrs),
         .wb_rs1_addr(wb_rs1_addr),
         .wb_rs2_addr(wb_rs2_addr),
         .wb_rs1_data(wb_rs1_data),
         .wb_rs2_data(wb_rs2_data),
-        .wb_is_lui(wb_is_lui),
-        .wb_is_jal(wb_is_jal),
-        .wb_is_jalr(wb_is_jalr),
-        .wb_is_load(wb_is_load),
         .wb_writes_rd(wb_writes_rd),
         .wb_valid(wb_valid),
         .wb_is_ebreak(wb_is_ebreak),
@@ -823,7 +796,6 @@ module hart #(
         .wb_dmem_rdata(wb_dmem_rdata),
         .wb_inst_vector(wb_inst_vector),
         .wb_rd_data(wb_rd_data),
-        .wb_pc4(wb_pc4),
 
         .flush(clear_mem_wb),
         .stall(stall_mem_wb)

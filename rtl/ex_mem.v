@@ -9,7 +9,6 @@ module ex_mem_pipeline(
     input wire [4:0] ex_rd_addr,          
     input wire [31:0] ex_rs1_data,
     input wire [31:0] ex_rs2_data,
-    input wire [31:0] ex_imm,
     input wire ex_is_auipc,
     input wire ex_is_jal,
     input wire ex_is_jalr,
@@ -29,7 +28,6 @@ module ex_mem_pipeline(
     input wire [31:0] alu_result,
     output reg [31:0] mem_pc,
     output reg [31:0] mem_inst,
-    output reg [31:0] mem_imm,
     output reg [31:0] mem_rs1_data,
     output reg [31:0] mem_rs2_data,
     output reg mem_is_auipc,
@@ -51,8 +49,6 @@ module ex_mem_pipeline(
     output reg [31:0] mem_next_pc,
     output reg [10:0] mem_inst_vector,
     output reg [5:0] mem_flag,
-    input wire [31:0] ex_pc4,
-    output reg [31:0] mem_pc4,
     input wire [31:0] ex_rslt_data,
     output reg [31:0] mem_rslt_data  
 );
@@ -62,7 +58,6 @@ module ex_mem_pipeline(
         if (!rst_n) begin
             mem_pc                  <= 32'b0;
             mem_inst                <= 32'b0;
-            mem_imm                 <= 32'b0;
             mem_rs1_data            <= 32'b0;
             mem_rs2_data            <= 32'b0;
             mem_rs1_addr            <= 5'b0;
@@ -84,13 +79,11 @@ module ex_mem_pipeline(
             mem_next_pc             <= 32'b0;
             mem_inst_vector         <= 11'b0;
             mem_flag                <= 6'b0;
-            mem_pc4                 <= 32'b0;
             mem_rslt_data           <= 32'b0;
         end
         else if (flush) begin
             mem_pc                  <= 32'b0;
             mem_inst                <= 32'b0;
-            mem_imm                 <= 32'b0;
             mem_rs1_data            <= 32'b0;
             mem_rs2_data            <= 32'b0;
             mem_rs1_addr            <= 5'b0;
@@ -112,14 +105,12 @@ module ex_mem_pipeline(
             mem_next_pc             <= 32'b0;
             mem_inst_vector         <= 11'b0;
             mem_flag                <= 6'b0;
-            mem_pc4                 <= 32'b0;
             mem_rslt_data           <= 32'b0;
         end
         else if (stall) begin
             // Hold current values during a stall
             mem_pc                  <= mem_pc;
             mem_inst                <= mem_inst;
-            mem_imm                 <= mem_imm;
             mem_rs1_data            <= mem_rs1_data;
             mem_rs2_data            <= mem_rs2_data;
             mem_rs1_addr            <= mem_rs1_addr;
@@ -141,14 +132,12 @@ module ex_mem_pipeline(
             mem_next_pc             <= mem_next_pc;
             mem_inst_vector         <= mem_inst_vector;
             mem_flag                <= mem_flag;
-            mem_pc4                 <= mem_pc4;
             mem_rslt_data           <= mem_rslt_data;
         end
         else begin
             // pipe in updated values if not stalled or flushed
             mem_pc                  <= ex_pc;
             mem_inst                <= ex_inst;
-            mem_imm                 <= ex_imm;
             mem_rs1_data            <= ex_rs1_data;
             mem_rs2_data            <= ex_rs2_data;
             mem_is_auipc            <= ex_is_auipc;
@@ -170,7 +159,6 @@ module ex_mem_pipeline(
             mem_next_pc             <= ex_next_pc;
             mem_inst_vector         <= ex_inst_vector;
             mem_flag                <= ex_flag;
-            mem_pc4                 <= ex_pc4;
             mem_rslt_data           <= ex_rslt_data;
         end
     end
