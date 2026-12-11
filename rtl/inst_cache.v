@@ -88,10 +88,10 @@ module ins_cache (
     reg [1:0] resp_cnt;     // 2'b00..2'b11: counts returning words written to cache
     reg [1:0] miss_way;
 
-    reg           req_inc;
-    reg           resp_inc;
-    reg           write_enable_to_cache;
-    reg           push_level_only;
+    reg req_inc;
+    reg resp_inc;
+    reg write_enable_to_cache;
+    reg push_level_only;
     reg [    1:0] target_word;
 
     reg [   31:0] next_data_0, next_data_1, next_data_2, next_data_3;
