@@ -2,7 +2,7 @@
 
 module fetch #(
     parameter RESET_ADDR = 32'h0000_0000,
-    parameter TABLE_BITS = 6
+    parameter TABLE_BITS = 5
 ) (
     input  wire                      clk,
     input  wire                      rst_n,

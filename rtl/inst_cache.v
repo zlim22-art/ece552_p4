@@ -13,57 +13,29 @@ module ins_cache (
     input  wire        i_mem_ready,
     output wire [31:0] o_mem_addr,
     output wire        o_mem_ren,
-    output wire        o_mem_wen,
-    output wire [31:0] o_mem_wdata,
     input  wire [31:0] i_mem_rdata,
     input  wire        i_mem_valid,
     // Interface to CPU hart. This is nearly identical to the phase 5 hart memory
     // interface, but includes a stall signal (`o_busy`), and the input/output
     // polarities are swapped for obvious reasons.
     //
-    // The CPU should use this as a stall signal for both instruction fetch
-    // (IF) and memory (MEM) stages, from the instruction or data cache
-    // respectively. If a memory request is made (`i_req_ren` for instruction
-    // cache, or either `i_req_ren` or `i_req_wen` for data cache), this
-    // should be asserted *combinationally* if the request results in a cache
-    // miss.
+    // The CPU should use this as a stall signal for instruction fetch. If a
+    // read request is made (`i_req_ren`), this should be asserted
+    // combinationally if the request results in a cache miss.
     //
-    // In case of a cache miss, the CPU must stall the respective pipeline
-    // stage and deassert ren/wen on subsequent cycles, until the cache
-    // deasserts `o_busy` to indicate it has serviced the cache miss. However,
-    // the CPU must keep the other request lines constant. For example, the
-    // CPU should not change the request address while stalling.
+    // In case of a cache miss, the CPU must stall fetch and deassert
+    // `i_req_ren` on subsequent cycles, until the cache deasserts `o_busy`
+    // to indicate it has serviced the cache miss. The CPU must keep the
+    // request address constant while stalling.
     output wire        o_busy,
-    // 32-bit read/write address to access from the cache. This should be
-    // 32-bit aligned (i.e. the two LSBs should be zero). See `i_req_mask` for
-    // how to perform half-word and byte accesses to unaligned addresses.
+    // 32-bit read address. This should be 32-bit aligned (the two LSBs
+    // should be zero).
     input  wire [31:0] i_req_addr,
-    // When asserted, the cache should perform a read at the aligned address
-    // specified by `i_req_addr` and return the 32-bit word at that address,
-    // either immediately (i.e. combinationally) on a cache hit, or
-    // synchronously on a cache miss. It is illegal to assert this and
-    // `i_dmem_wen` on the same cycle.
+    // When asserted, the cache performs a read at `i_req_addr` and returns
+    // the 32-bit word at that address, combinationally on a hit or after the
+    // line fill on a miss.
     input  wire        i_req_ren,
-    // When asserted, the cache should perform a write at the aligned address
-    // specified by `i_req_addr` with the 32-bit word provided in
-    // `o_req_wdata` (specified by the mask). This is necessarily synchronous,
-    // but may either happen on the next clock edge (on a cache hit) or after
-    // multiple cycles of latency (cache miss). As the cache is write-through
-    // and write-allocate, writes must be applied to both the cache and
-    // underlying memory.
-    // It is illegal to assert this and `i_dmem_ren` on the same cycle.
-    input  wire        i_req_wen,
-    // The memory interface expects word (32 bit) aligned addresses. However,
-    // the processor supports byte and half-word loads and stores at unaligned and
-    // 16-bit aligned addresses, respectively. To support this, the access
-    // mask specifies which bytes within the 32-bit word are actually read
-    // from or written to memory.
-    input  wire [ 3:0] i_req_mask,
-    // The 32-bit word to write to memory, if the request is a write
-    // (i_req_wen is asserted). Only the bytes corresponding to set bits in
-    // the mask should be written into the cache (and to backing memory).
-    input  wire [31:0] i_req_wdata,
-    // THe 32-bit data word read from memory on a read request.
+    // The 32-bit instruction word read from the cache.
     output wire [31:0] o_res_rdata
 );
     // These parameters are equivalent to those provided in the project
@@ -103,21 +75,17 @@ module ins_cache (
     reg [1:0] level2    [DEPTH - 1:0];
     reg [1:0] pop_level [DEPTH - 1:0]; // 2'b11 = bottom of stack (oldest / pop)
 
-    localparam [2:0]
-        IDLE       = 3'b001,
-        LOAD_CACHE = 3'b010,
-        STORE_WORD = 3'b100;
+    localparam [1:0]
+        IDLE       = 2'b01,
+        LOAD_CACHE = 2'b10;
 
-    localparam [2:0]
-        REQ_READ_HIT   = 3'b101,
-        REQ_WRITE_HIT  = 3'b011,
-        REQ_READ_MISS  = 3'b100,
-        REQ_WRITE_MISS = 3'b010;
+    localparam [1:0]
+        REQ_READ_HIT  = 2'b11,
+        REQ_READ_MISS = 2'b10;
 
-    reg [2:0] state, next_state;
+    reg [1:0] state, next_state;
     reg [2:0] req_cnt;      // 3'b000..3'b100: counts read requests issued to memory
     reg [1:0] resp_cnt;     // 2'b00..2'b11: counts returning words written to cache
-    reg       req_is_write;
     reg [1:0] miss_way;
 
     reg           req_inc;
@@ -133,10 +101,8 @@ module ins_cache (
 
     wire [1:0] ram_wr_addr = target_word;
 
-    wire [31:0]    datas0_w    = datas0[set_in][offset_in];
-    wire [31:0]    datas1_w    = datas1[set_in][offset_in];
-    wire [31:0]    datas2_w    = datas2[set_in][offset_in];
-    wire [31:0]    datas3_w    = datas3[set_in][offset_in];
+    // One read port per array. target_word is offset_in except during a
+    // fill, which walks the line a word at a time.
     wire [31:0]    datas0_tw_w = datas0[set_in][target_word];
     wire [31:0]    datas1_tw_w = datas1[set_in][target_word];
     wire [31:0]    datas2_tw_w = datas2[set_in][target_word];
@@ -220,31 +186,15 @@ module ins_cache (
                             (push_way == 2'b01) ? level1[set_in] :
                             (push_way == 2'b10) ? level2[set_in] : pop_level[set_in];
 
-    wire [1:0] store_way = (state == IDLE) ? hit_way : miss_way;
-
-    wire [31:0] old_word = (store_way == 2'b00) ? datas0_w :
-                           (store_way == 2'b01) ? datas1_w :
-                           (store_way == 2'b10) ? datas2_w :
-                                                  datas3_w;
-
-    wire [31:0] masked_data = {
-        i_req_mask[3] ? i_req_wdata[31:24] : old_word[31:24],
-        i_req_mask[2] ? i_req_wdata[23:16] : old_word[23:16],
-        i_req_mask[1] ? i_req_wdata[15:8]  : old_word[15:8],
-        i_req_mask[0] ? i_req_wdata[7:0]   : old_word[7:0]
-    };
-
+    // Word of a line fill whose offset matches the fetch address.
+    reg [31:0] fill_rdata;
     reg [31:0] mem_addr_r;
     reg        mem_ren_r;
-    reg        mem_wen_r;
-    reg [31:0] mem_wdata_r;
     reg        busy_r;
     reg [31:0] res_rdata_r;
 
     assign o_mem_addr  = mem_addr_r;
     assign o_mem_ren   = !i_rst && mem_ren_r;
-    assign o_mem_wen   = !i_rst && mem_wen_r;
-    assign o_mem_wdata = mem_wdata_r;
     assign o_busy      = !i_rst && busy_r;
     assign o_res_rdata = res_rdata_r;
 
@@ -253,18 +203,18 @@ module ins_cache (
             state        <= IDLE;
             req_cnt      <= 3'b000;
             resp_cnt     <= 2'b00;
-            req_is_write <= 1'b0;
             miss_way     <= 2'b00;
+            fill_rdata   <= 32'b0;
         end else begin
             state <= next_state;
 
-            if ((state == IDLE) && (i_req_ren || i_req_wen) && miss) begin
-                req_is_write <= i_req_wen;
-                miss_way     <= pop_way;
-            end
+            if ((state == IDLE) && i_req_ren && miss)
+                miss_way <= pop_way;
 
             req_cnt  <= (state == LOAD_CACHE) ? (req_inc  ? (req_cnt  + 3'b001) : req_cnt)  : 3'b000;
             resp_cnt <= (state == LOAD_CACHE) ? (resp_inc ? (resp_cnt + 2'b01)  : resp_cnt) : 2'b00;
+            if ((state == LOAD_CACHE) && i_mem_valid && ((req_cnt > {1'b0, resp_cnt}) || req_inc) && (resp_cnt == offset_in))
+                fill_rdata <= i_mem_rdata;
         end
     end
 
@@ -294,26 +244,24 @@ module ins_cache (
         next_pop_level = pop_level[set_in];
 
         busy_r      = 1'b0;
-        res_rdata_r = hit_way_0 ? datas0_w :
-                      hit_way_1 ? datas1_w :
-                      hit_way_2 ? datas2_w :
-                      hit_way_3 ? datas3_w : 32'b0;
+        res_rdata_r = hit_way_0 ? datas0_tw_w :
+                      hit_way_1 ? datas1_tw_w :
+                      hit_way_2 ? datas2_tw_w :
+                      hit_way_3 ? datas3_tw_w : 32'b0;
         mem_addr_r  = 32'b0;
         mem_ren_r   = 1'b0;
-        mem_wen_r   = 1'b0;
-        mem_wdata_r = 32'b0;
 
         case (state)
             IDLE: begin
                 next_state = IDLE;
-                case ({i_req_ren, i_req_wen, hit})
+                case ({i_req_ren, hit})
                     REQ_READ_HIT: begin
                         busy_r          = 1'b0;
                         push_level_only = 1'b1;
-                        res_rdata_r     = hit_way_0 ? datas0_w :
-                                          hit_way_1 ? datas1_w :
-                                          hit_way_2 ? datas2_w :
-                                                      datas3_w;
+                        res_rdata_r     = hit_way_0 ? datas0_tw_w :
+                                          hit_way_1 ? datas1_tw_w :
+                                          hit_way_2 ? datas2_tw_w :
+                                                      datas3_tw_w;
                         next_level_0    = (push_way == 2'b00)             ? 2'b00 :
                                           (level0[set_in] < push_level)    ? (level0[set_in] + 2'b01)    : level0[set_in];
                         next_level_1    = (push_way == 2'b01)             ? 2'b00 :
@@ -324,28 +272,7 @@ module ins_cache (
                                           (pop_level[set_in] < push_level) ? (pop_level[set_in] + 2'b01) : pop_level[set_in];
                     end
 
-                    REQ_WRITE_HIT: begin
-                        mem_wen_r             = i_mem_ready;
-                        mem_addr_r            = i_mem_ready ? i_req_addr  : 32'b0;
-                        mem_wdata_r           = i_mem_ready ? masked_data : 32'b0;
-                        busy_r                = !i_mem_ready;
-                        write_enable_to_cache = i_mem_ready;
-                        next_state            = IDLE;
-                        next_data_0    = hit_way_0 ? masked_data : datas0_w;
-                        next_data_1    = hit_way_1 ? masked_data : datas1_w;
-                        next_data_2    = hit_way_2 ? masked_data : datas2_w;
-                        next_data_3    = hit_way_3 ? masked_data : datas3_w;
-                        next_level_0   = (push_way == 2'b00)             ? 2'b00 :
-                                         (level0[set_in] < push_level)    ? (level0[set_in] + 2'b01)    : level0[set_in];
-                        next_level_1   = (push_way == 2'b01)             ? 2'b00 :
-                                         (level1[set_in] < push_level)    ? (level1[set_in] + 2'b01)    : level1[set_in];
-                        next_level_2   = (push_way == 2'b10)             ? 2'b00 :
-                                         (level2[set_in] < push_level)    ? (level2[set_in] + 2'b01)    : level2[set_in];
-                        next_pop_level = (push_way == 2'b11)             ? 2'b00 :
-                                         (pop_level[set_in] < push_level) ? (pop_level[set_in] + 2'b01) : pop_level[set_in];
-                    end
-
-                    REQ_READ_MISS, REQ_WRITE_MISS: begin
+                    REQ_READ_MISS: begin
                         busy_r     = 1'b1;
                         next_state = LOAD_CACHE;
                     end
@@ -398,49 +325,15 @@ module ins_cache (
                         next_level_2   = resp_done ? ((push_way == 2'b10) ? 2'b00 : (level2[set_in] < push_level)    ? (level2[set_in] + 2'b01)    : level2[set_in])    : level2[set_in];
                         next_pop_level = resp_done ? ((push_way == 2'b11) ? 2'b00 : (pop_level[set_in] < push_level) ? (pop_level[set_in] + 2'b01) : pop_level[set_in]) : pop_level[set_in];
 
-                        busy_r      = !(resp_done && !req_is_write);
-                        res_rdata_r = (resp_done && !req_is_write) ?
-                                      ((offset_in == 2'b11) ? i_mem_rdata :
-                                       (miss_way == 2'b00)  ? datas0_w :
-                                       (miss_way == 2'b01)  ? datas1_w :
-                                       (miss_way == 2'b10)  ? datas2_w :
-                                                              datas3_w) : res_rdata_r;
-                        next_state  = resp_done ? (req_is_write ? STORE_WORD : IDLE) : LOAD_CACHE;
+                        busy_r      = !resp_done;
+                        res_rdata_r = resp_done ?
+                                      ((offset_in == 2'b11) ? i_mem_rdata : fill_rdata) :
+                                      32'b0;
+                        next_state  = resp_done ? IDLE : LOAD_CACHE;
                     end
 
                     default: begin
                         // Wait for returning memory word
-                    end
-                endcase
-            end
-
-            // RUNS POST MISS only
-            STORE_WORD: begin
-                busy_r      = 1'b1;
-                mem_wen_r   = i_mem_ready;
-                mem_addr_r  = i_mem_ready ? i_req_addr  : 32'b0;
-                mem_wdata_r = i_mem_ready ? masked_data : 32'b0;
-
-                case (i_mem_ready)
-                    1'b1: begin
-                        write_enable_to_cache = 1'b1;
-                        next_state            = IDLE;
-                        next_data_0    = (miss_way == 2'b00) ? masked_data : datas0_w;
-                        next_data_1    = (miss_way == 2'b01) ? masked_data : datas1_w;
-                        next_data_2    = (miss_way == 2'b10) ? masked_data : datas2_w;
-                        next_data_3    = (miss_way == 2'b11) ? masked_data : datas3_w;
-                        next_level_0   = (push_way == 2'b00)             ? 2'b00 :
-                                         (level0[set_in] < push_level)    ? (level0[set_in] + 2'b01)    : level0[set_in];
-                        next_level_1   = (push_way == 2'b01)             ? 2'b00 :
-                                         (level1[set_in] < push_level)    ? (level1[set_in] + 2'b01)    : level1[set_in];
-                        next_level_2   = (push_way == 2'b10)             ? 2'b00 :
-                                         (level2[set_in] < push_level)    ? (level2[set_in] + 2'b01)    : level2[set_in];
-                        next_pop_level = (push_way == 2'b11)             ? 2'b00 :
-                                         (pop_level[set_in] < push_level) ? (pop_level[set_in] + 2'b01) : pop_level[set_in];
-                    end
-
-                    default: begin
-                        // Wait until backing memory is ready
                     end
                 endcase
             end

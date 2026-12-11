@@ -11,6 +11,11 @@ module decode (
     input wire ex_id_forwarding_rs2,
     input wire [31:0] ex_id_forwarding_data,
 
+
+    input wire mem_id_forwarding_rs1,
+    input wire mem_id_forwarding_rs2,
+    input wire [31:0] mem_id_forwarding_data,
+
     input wire [4:0]  write_dad_addrs,     // Write-back destination register address
     input wire [31:0] wb_load_rslt,        // Write-back data
     input wire wb_write_enable,     // Register write enable
@@ -86,8 +91,14 @@ module decode (
     assign rs1_addr = instruction[19:15];
     assign rs2_addr = instruction[24:20];
     assign rd_addr = instruction[11:7];
-    assign rs1_data = ex_id_forwarding_rs1 ? ex_id_forwarding_data : rf_rs1_data;
-    assign rs2_data = ex_id_forwarding_rs2 ? ex_id_forwarding_data : rf_rs2_data;
+    
+    assign rs1_data = ex_id_forwarding_rs1  ? ex_id_forwarding_data :
+                      mem_id_forwarding_rs1 ? mem_id_forwarding_data :
+                                              rf_rs1_data;
+
+    assign rs2_data = ex_id_forwarding_rs2  ? ex_id_forwarding_data :
+                      mem_id_forwarding_rs2 ? mem_id_forwarding_data :
+                                              rf_rs2_data;
 
     // assigning ebreak address and checking if instruction is invalid
     assign is_ebreak = (instruction == 32'h00100073);
