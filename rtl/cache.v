@@ -112,10 +112,12 @@ module data_cache (
         STORE_WORD = 4'b0100,
         SWAP_VC    = 4'b1000;
 
-    // {ren, wen, hit, vc_hit}
+    // {ren, wen, hit, vc_hit}. An L1 hit ignores vc_hit, so both values are
+    // listed at the case. A '?' in a constant is a Z bit, and the SkyWater
+    // area mapper does not finish on the tri-state that creates.
     localparam [3:0]
-        REQ_READ_HIT      = 4'b101?,
-        REQ_WRITE_HIT     = 4'b011?,
+        REQ_READ_HIT      = 4'b1010,
+        REQ_WRITE_HIT     = 4'b0110,
         SWAP_VC_READ_HIT  = 4'b1001,
         SWAP_VC_WRITE_HIT = 4'b0101,
         REQ_READ_MISS     = 4'b1000,
@@ -161,10 +163,8 @@ module data_cache (
 
     wire [1:0] ram_wr_addr = target_word;
 
-    wire [31:0]    datas0_w    = datas0[set_in][offset_in];
-    wire [31:0]    datas1_w    = datas1[set_in][offset_in];
-    wire [31:0]    datas2_w    = datas2[set_in][offset_in];
-    wire [31:0]    datas3_w    = datas3[set_in][offset_in];
+    // One read port per array. target_word is offset_in except during a
+    // fill or a victim swap, which walk the line a word at a time.
     wire [31:0]    datas0_tw_w = datas0[set_in][target_word];
     wire [31:0]    datas1_tw_w = datas1[set_in][target_word];
     wire [31:0]    datas2_tw_w = datas2[set_in][target_word];
@@ -231,10 +231,10 @@ module data_cache (
 
     wire [1:0] store_way = (state == IDLE) ? hit_way : miss_way;
 
-    wire [31:0] old_word = (store_way == 2'b00) ? datas0_w :
-                           (store_way == 2'b01) ? datas1_w :
-                           (store_way == 2'b10) ? datas2_w :
-                                                  datas3_w;
+    wire [31:0] old_word = (store_way == 2'b00) ? datas0_tw_w :
+                           (store_way == 2'b01) ? datas1_tw_w :
+                           (store_way == 2'b10) ? datas2_tw_w :
+                                                  datas3_tw_w;
 
     wire [31:0] vc_hit_word = vc_hitway ? vc_datas1_w : vc_datas0_w;
 
@@ -350,6 +350,10 @@ module data_cache (
         end
     end
 
+    // Word of a line fill whose offset matches the CPU request. Captured
+    // as that beat returns, so the completing cycle does not need a second
+    // read port at offset_in.
+    reg [31:0] fill_rdata;
     reg [31:0] mem_addr_r;
     reg        mem_ren_r;
     reg        mem_wen_r;
@@ -385,6 +389,7 @@ module data_cache (
             vc_target_way     <= 1'b0;
             write_back_time   <= 1'b0;
             post_miss_release <= 1'b0;
+            fill_rdata        <= 32'b0;
         end else begin
             state <= next_state;
             swap_cnt <= (state == SWAP_VC) ? swap_cnt + 2'b01 : 2'b00;
@@ -406,6 +411,8 @@ module data_cache (
             if (state == LOAD_CACHE) begin
                 req_cnt    <= req_inc ? (req_cnt + 3'b001) : req_cnt;
                 resp_cnt   <= resp_inc ? (resp_cnt + 2'b01) : resp_cnt;
+                if (i_mem_valid && ((req_cnt > {1'b0, resp_cnt}) || req_inc) && (resp_cnt == offset_in))
+                    fill_rdata <= i_mem_rdata;
 
             end else begin
                 req_cnt    <= 3'b000;
@@ -451,10 +458,10 @@ module data_cache (
         next_vc_nru    = vc_nru;
 
         busy_r      = 1'b0;
-        res_rdata_r = hit_way_0 ? datas0_w :
-                      hit_way_1 ? datas1_w :
-                      hit_way_2 ? datas2_w :
-                      hit_way_3 ? datas3_w : 32'b0;
+        res_rdata_r = hit_way_0 ? datas0_tw_w :
+                      hit_way_1 ? datas1_tw_w :
+                      hit_way_2 ? datas2_tw_w :
+                      hit_way_3 ? datas3_tw_w : 32'b0;
         mem_addr_r  = 32'b0;
         mem_ren_r   = 1'b0;
         mem_wen_r   = 1'b0;
@@ -463,8 +470,8 @@ module data_cache (
         case (state)
             IDLE: begin
                 next_state = IDLE;
-                casez ({i_req_ren && !post_miss_release, i_req_wen && !post_miss_release, hit, vc_hit})
-                    REQ_READ_HIT: begin
+                case ({i_req_ren && !post_miss_release, i_req_wen && !post_miss_release, hit, vc_hit})
+                    REQ_READ_HIT, 4'b1011: begin
                         busy_r          = 1'b0;
                         push_level_only = 1'b1;
                         next_level_0    = (push_way == 2'b00)             ? 2'b00 :
@@ -477,7 +484,7 @@ module data_cache (
                                           (pop_level[set_in] < push_level) ? (pop_level[set_in] + 2'b01) : pop_level[set_in];
                     end
 
-                    REQ_WRITE_HIT: begin
+                    REQ_WRITE_HIT, 4'b0111: begin
                         // Write-back: update L1 line and mark dirty in one cycle without external write
                         busy_r                = 1'b0;
                         write_enable_to_cache = 1'b1;
@@ -564,15 +571,8 @@ module data_cache (
 
                         busy_r      = !(resp_done && !req_is_write);
                         res_rdata_r = (resp_done && !req_is_write) ?
-                                      ((offset_in == 2'b11) ? i_mem_rdata :
-                                       (miss_way == 2'b00)  ? datas0_w :
-                                       (miss_way == 2'b01)  ? datas1_w :
-                                       (miss_way == 2'b10)  ? datas2_w :
-                                                              datas3_w) :
-                                      (hit_way_0 ? datas0_w :
-                                       hit_way_1 ? datas1_w :
-                                       hit_way_2 ? datas2_w :
-                                       hit_way_3 ? datas3_w : 32'b0);
+                                      ((offset_in == 2'b11) ? i_mem_rdata : fill_rdata) :
+                                      32'b0;
                         next_state  = resp_done ? (req_is_write ? STORE_WORD : IDLE) : LOAD_CACHE;
                     end
 

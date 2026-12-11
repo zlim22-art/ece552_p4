@@ -732,10 +732,9 @@ module hart #(
         .i_clk(i_clk), .i_rst(i_rst),
         .i_mem_ready(i_imem_ready), .i_mem_valid(i_imem_valid),
         .o_mem_addr(o_imem_raddr), .o_mem_ren(o_imem_ren),
-        .o_mem_wen(), .o_mem_wdata(), .i_mem_rdata(i_imem_rdata),
+        .i_mem_rdata(i_imem_rdata),
         .o_busy(icache_busy), .i_req_addr(icache_addr),
-        .i_req_ren(icache_req), .i_req_wen(1'b0),
-        .i_req_mask(4'b1111), .i_req_wdata(32'd0),
+        .i_req_ren(icache_req),
         .o_res_rdata(icache_rdata)
     );
 
