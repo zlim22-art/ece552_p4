@@ -138,26 +138,26 @@ module data_cache (
     reg       write_back_time;
     reg       post_miss_release;
 
-    reg           req_inc;
-    reg           resp_inc;
-    reg           wb_inc;
-    reg           assert_write_back;
-    reg           clear_write_back;
-    reg           write_enable_to_cache;
-    reg           write_enable_to_vc_cache;
-    reg           push_level_only;
+    reg       req_inc;
+    reg       resp_inc;
+    reg       wb_inc;
+    reg       assert_write_back;
+    reg       clear_write_back;
+    reg       write_enable_to_cache;
+    reg       write_enable_to_vc_cache;
+    reg       push_level_only;
     wire [1:0] target_word = (state == LOAD_CACHE) ? resp_cnt :
                              (state == SWAP_VC) ? swap_cnt : offset_in;
 
     reg [31:0] write_data;
     reg [31:0] vc_write_data;
-    reg [    3:0] next_valid;
-    reg [    3:0] next_dirty;
-    reg [    1:0] next_level_0, next_level_1, next_level_2, next_pop_level;
+    reg [3:0] next_valid;
+    reg [3:0] next_dirty;
+    reg [1:0] next_level_0, next_level_1, next_level_2, next_pop_level;
 
-    reg               next_vc_valid0, next_vc_valid1;
-    reg               next_vc_dirty0, next_vc_dirty1;
-    reg               next_vc_nru;
+    reg next_vc_valid0, next_vc_valid1;
+    reg next_vc_dirty0, next_vc_dirty1;
+    reg next_vc_nru;
 
     wire [1:0] ram_wr_addr = target_word;
 
